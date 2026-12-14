@@ -8,4 +8,6 @@ Localized titles, descriptions, HTML content, canonical URLs, and the existing `
 
 Keywords support planning and compatibility metadata. They should inform natural page copy rather than being repeated mechanically. The `meta keywords` tag does not affect Google ranking, according to [Google's supported metadata documentation](https://developers.google.com/search/docs/crawling-indexing/special-tags). The application does not claim keyword search volume or ranking improvements.
 
+In the product document editor, publish the source article and choose an article language. Save the translated title, body and optional search description, then review and publish that language. Its article URL uses the same slug as the source. A published translation has its own canonical URL, language links and sitemap entry unless its indexing setting is disabled. Until review, visitors can read the source fallback and search engines receive its canonical URL and a noindex directive. Publishing a changed source title or body withdraws the previous translation approvals and preserves the translation drafts for review.
+
 The system settings categories now live in an expandable sidebar group alongside **Operations tools**. Mobile screens use a category selector. This keeps every category reachable without a horizontal navigation scrollbar.

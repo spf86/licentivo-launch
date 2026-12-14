@@ -158,6 +158,24 @@ func TestDocumentManagementHTTPAndSEO(t *testing.T) {
 	if w := request("GET", "/sitemap.xml", nil, false); !strings.Contains(w.Body.String(), "/docs/installation") {
 		t.Fatal("published document absent from sitemap", w.Body.String())
 	}
+	english := "/en/products/test-editor/docs/installation"
+	translation := app.DocumentContent{Title: "Install and activate", Body: "# Prerequisites\nUse the store account."}
+	change(app.DocumentCommand{Action: "save_article", ID: article, Locale: "en", Content: translation})
+	if w := request("GET", english, nil, false); w.Header().Get("X-Robots-Tag") != "noindex" || strings.Contains(w.Body.String(), translation.Title) {
+		t.Fatal("a translation draft became public", w.Code)
+	}
+	change(app.DocumentCommand{Action: "publish_article", ID: article, Locale: "en"})
+	w := request("GET", english, nil, false)
+	if w.Code != 200 || w.Header().Get("X-Robots-Tag") != "" || !strings.Contains(w.Body.String(), "<h1>Install and activate</h1>") || strings.Count(w.Body.String(), "<h1") != 1 {
+		t.Fatal("reviewed translation has incorrect indexing or heading", w.Code, w.Body.String())
+	}
+	if w := request("GET", "/sitemap.xml", nil, false); !strings.Contains(w.Body.String(), english) {
+		t.Fatal("sitemap omitted reviewed translation")
+	}
+	change(app.DocumentCommand{Action: "unpublish_article", ID: article, Locale: "en"})
+	if w := request("GET", "/sitemap.xml", nil, false); strings.Contains(w.Body.String(), english) {
+		t.Fatal("sitemap retained withdrawn translation")
+	}
 	content.SEO.NoIndex = true
 	change(app.DocumentCommand{Action: "save_article", ID: article, Content: content})
 	change(app.DocumentCommand{Action: "publish_article", ID: article})

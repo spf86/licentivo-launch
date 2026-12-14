@@ -333,6 +333,7 @@ func (s *Service) PublicSEOMetadata(ctx context.Context, site SiteView, kind, do
 	page := global.Pages[site.Locale]
 	path := "/" + PublicLocalePath(site.Locale) + "/"
 	title, description := site.Brand.Name, site.Brand.Description
+	translationReady := site.TranslationReady
 	if kind != "home" && site.Product != nil {
 		var product storage.Product
 		if s.db.WithContext(ctx).Select("seo").First(&product, "id = ?", site.Product.ID).Error != nil {
@@ -350,6 +351,7 @@ func (s *Service) PublicSEOMetadata(ctx context.Context, site SiteView, kind, do
 			// Product-page indexing preferences do not override a document's
 			// independent SEO. Public product status is enforced by Site above.
 			page.NoIndex = false
+			translationReady = site.Locale == site.SourceLocale
 			path += "/docs"
 			title = site.UI["docs.title"] + " · " + site.Product.Name + " | " + site.Brand.Name
 			if document != "" {
@@ -361,6 +363,7 @@ func (s *Service) PublicSEOMetadata(ctx context.Context, site SiteView, kind, do
 							continue
 						}
 						found = true
+						translationReady = article.ContentLocale == site.Locale
 						title = article.Title + " · " + site.Product.Name + " | " + site.Brand.Name
 						if article.SEO.Title != "" {
 							title = article.SEO.Title
@@ -375,11 +378,14 @@ func (s *Service) PublicSEOMetadata(ctx context.Context, site SiteView, kind, do
 				if !found {
 					return PublicSEOMetadata{}, ErrNotFound
 				}
-			}
-			// New articles currently use the merchant's source language. Do not
-			// advertise untranslated copies as separate translated search pages.
-			if site.Locale != site.SourceLocale {
-				page.NoIndex = true
+			} else {
+				for _, group := range site.Product.DocumentGroups {
+					for _, article := range group.Articles {
+						if article.ContentLocale == site.Locale && !article.SEO.NoIndex {
+							translationReady = true
+						}
+					}
+				}
 			}
 		}
 	}
@@ -405,7 +411,7 @@ func (s *Service) PublicSEOMetadata(ctx context.Context, site SiteView, kind, do
 	if page.CanonicalPath != "" && (kind == "home" || kind == "product") {
 		canonical = s.PublicURL() + page.CanonicalPath
 	}
-	if !site.TranslationReady && site.Locale != site.SourceLocale {
+	if !translationReady && site.Locale != site.SourceLocale {
 		page.NoIndex = true
 		canonical = s.PublicURL() + strings.Replace(path, "/"+PublicLocalePath(site.Locale)+"/", "/"+PublicLocalePath(site.SourceLocale)+"/", 1)
 	}

@@ -332,7 +332,7 @@ func (s *Service) Site(ctx context.Context, environment, productSlug, requestedL
 		} else {
 			view.TranslationReady = false
 		}
-		productView.DocumentGroups, err = s.publicDocumentGroups(ctx, product.ID)
+		productView.DocumentGroups, err = s.publicDocumentGroups(ctx, product.ID, locale, source)
 		if err != nil {
 			return view, err
 		}

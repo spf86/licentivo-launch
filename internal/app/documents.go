@@ -28,11 +28,17 @@ type DocumentContent struct {
 	SEO   DocumentSEO `json:"seo"`
 }
 type DocumentArticle struct {
-	ID          string           `json:"id"`
+	Translations map[string]DocumentTranslation `json:"translations,omitempty"`
+	ID           string                         `json:"id"`
+	Draft        DocumentContent                `json:"draft"`
+	Published    *DocumentContent               `json:"published,omitempty"`
+	Aliases      []string                       `json:"aliases,omitempty"`
+	UpdatedAt    time.Time                      `json:"updated_at"`
+	PublishedAt  *time.Time                     `json:"published_at,omitempty"`
+}
+type DocumentTranslation struct {
 	Draft       DocumentContent  `json:"draft"`
 	Published   *DocumentContent `json:"published,omitempty"`
-	Aliases     []string         `json:"aliases,omitempty"`
-	UpdatedAt   time.Time        `json:"updated_at"`
 	PublishedAt *time.Time       `json:"published_at,omitempty"`
 }
 type DocumentGroup struct {
@@ -41,11 +47,14 @@ type DocumentGroup struct {
 	Articles []DocumentArticle `json:"articles"`
 }
 type DocumentLibraryView struct {
-	Version uint64          `json:"version"`
-	Groups  []DocumentGroup `json:"groups"`
+	SourceLocale string          `json:"source_locale"`
+	Locales      []LocaleOption  `json:"locales"`
+	Version      uint64          `json:"version"`
+	Groups       []DocumentGroup `json:"groups"`
 }
 type PublishedDocument struct {
-	ID string `json:"id"`
+	ContentLocale string `json:"content_locale"`
+	ID            string `json:"id"`
 	DocumentContent
 	PublishedAt time.Time `json:"published_at"`
 }
@@ -55,6 +64,7 @@ type PublishedDocumentGroup struct {
 	Articles []PublishedDocument `json:"articles"`
 }
 type DocumentCommand struct {
+	Locale   string          `json:"locale,omitempty"`
 	Action   string          `json:"action"`
 	Version  uint64          `json:"version"`
 	ID       string          `json:"id"`
@@ -86,13 +96,14 @@ func (s *Service) DocumentLibrary(ctx context.Context, p Principal, productID st
 	var row storage.DocumentLibrary
 	err := s.db.WithContext(ctx).First(&row, "product_id = ?", productID).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return DocumentLibraryView{Groups: []DocumentGroup{}}, nil
+		return DocumentLibraryView{Groups: []DocumentGroup{}, SourceLocale: sourceLocale(s.db.WithContext(ctx)), Locales: supportedLocales()}, nil
 	}
 	if err != nil {
 		return DocumentLibraryView{}, ErrStorage
 	}
 	v, err := readDocumentLibrary(row.Content)
 	v.Version = row.Version
+	v.SourceLocale, v.Locales = sourceLocale(s.db.WithContext(ctx)), supportedLocales()
 	return v, err
 }
 
@@ -119,6 +130,7 @@ func (s *Service) ChangeDocumentLibrary(ctx context.Context, p Principal, produc
 		if row.Version != in.Version {
 			return problem(409, "DOCUMENT_VERSION_CONFLICT", "文档已被其他窗口更新，请复制未保存内容后刷新页面")
 		}
+		out.SourceLocale, out.Locales = sourceLocale(tx), supportedLocales()
 		if err = applyDocumentCommand(&out, in); err != nil {
 			return err
 		}
@@ -224,6 +236,9 @@ func applyDocumentCommand(v *DocumentLibraryView, in DocumentCommand) error {
 		return ErrNotFound
 	}
 	a := &v.Groups[from].Articles[index]
+	if in.Locale != "" {
+		return changeDocumentTranslation(a, in, v.SourceLocale)
+	}
 	switch in.Action {
 	case "save_article":
 		in.Content.Title = strings.TrimSpace(in.Content.Title)
@@ -251,10 +266,14 @@ func applyDocumentCommand(v *DocumentLibraryView, in DocumentCommand) error {
 			a.Aliases = append(a.Aliases, a.Published.Slug)
 		}
 		c := a.Draft
+		if a.Published != nil && (a.Published.Title != c.Title || a.Published.Body != c.Body) {
+			withdrawDocumentTranslations(a)
+		}
 		at := now()
 		a.Published = &c
 		a.PublishedAt = &at
 	case "unpublish_article":
+		withdrawDocumentTranslations(a)
 		a.Published = nil
 		a.PublishedAt = nil
 	case "delete_article":
@@ -279,7 +298,48 @@ func applyDocumentCommand(v *DocumentLibraryView, in DocumentCommand) error {
 	return nil
 }
 
-func publishedDocuments(raw []byte) ([]PublishedDocumentGroup, error) {
+func changeDocumentTranslation(a *DocumentArticle, in DocumentCommand, source string) error {
+	locale := canonicalLocale(in.Locale)
+	if locale == "" || !strings.EqualFold(in.Locale, locale) || locale == source || a.Published == nil {
+		return ErrInvalid
+	}
+	tr := a.Translations[locale]
+	switch in.Action {
+	case "save_article":
+		c := in.Content
+		c.Slug, c.Title = a.Published.Slug, strings.TrimSpace(c.Title)
+		if !validDocumentContent(c) {
+			return ErrInvalid
+		}
+		tr.Draft = c
+	case "publish_article":
+		c := tr.Draft
+		c.Slug = a.Published.Slug
+		if !validDocumentContent(c) || strings.TrimSpace(c.Body) == "" {
+			return problem(400, "DOCUMENT_BODY_REQUIRED", "请填写译文标题和正文后再审核发布")
+		}
+		at := now()
+		tr.Published, tr.PublishedAt = &c, &at
+	case "unpublish_article":
+		tr.Published, tr.PublishedAt = nil, nil
+	default:
+		return ErrInvalid
+	}
+	if a.Translations == nil {
+		a.Translations = make(map[string]DocumentTranslation)
+	}
+	a.Translations[locale] = tr
+	return nil
+}
+
+func withdrawDocumentTranslations(a *DocumentArticle) {
+	for locale, tr := range a.Translations {
+		tr.Published, tr.PublishedAt = nil, nil
+		a.Translations[locale] = tr
+	}
+}
+
+func publishedDocuments(raw []byte, locale, source string) ([]PublishedDocumentGroup, error) {
 	v, err := readDocumentLibrary(raw)
 	if err != nil {
 		return nil, err
@@ -289,7 +349,12 @@ func publishedDocuments(raw []byte) ([]PublishedDocumentGroup, error) {
 		group := PublishedDocumentGroup{ID: g.ID, Title: g.Title, Articles: []PublishedDocument{}}
 		for _, a := range g.Articles {
 			if a.Published != nil && a.PublishedAt != nil {
-				group.Articles = append(group.Articles, PublishedDocument{ID: a.ID, DocumentContent: *a.Published, PublishedAt: *a.PublishedAt})
+				doc := PublishedDocument{ID: a.ID, DocumentContent: *a.Published, PublishedAt: *a.PublishedAt, ContentLocale: source}
+				if tr := a.Translations[locale]; locale != source && tr.Published != nil && tr.PublishedAt != nil {
+					doc.DocumentContent, doc.PublishedAt, doc.ContentLocale = *tr.Published, *tr.PublishedAt, locale
+					doc.Slug = a.Published.Slug
+				}
+				group.Articles = append(group.Articles, doc)
 			}
 		}
 		if len(group.Articles) > 0 {
@@ -299,7 +364,7 @@ func publishedDocuments(raw []byte) ([]PublishedDocumentGroup, error) {
 	return out, nil
 }
 
-func (s *Service) publicDocumentGroups(ctx context.Context, productID string) ([]PublishedDocumentGroup, error) {
+func (s *Service) publicDocumentGroups(ctx context.Context, productID, locale, source string) ([]PublishedDocumentGroup, error) {
 	var row storage.DocumentLibrary
 	err := s.db.WithContext(ctx).First(&row, "product_id = ?", productID).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -308,7 +373,7 @@ func (s *Service) publicDocumentGroups(ctx context.Context, productID string) ([
 	if err != nil {
 		return nil, ErrStorage
 	}
-	return publishedDocuments(row.Content)
+	return publishedDocuments(row.Content, locale, source)
 }
 
 func (s *Service) ResolveDocumentSlug(ctx context.Context, productID, slug string) (string, error) {

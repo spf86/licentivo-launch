@@ -1,5 +1,9 @@
 # Application integration with Launch and Licentivo
 
+Customers sign in to the desktop app with their store account. The Launch SDK exchanges their identity with Licentivo and checks permission before each protected action.
+
+[Launch Server 0.3.11-beta](https://github.com/spf86/licentivo-launch/releases/tag/v0.3.11-beta) · [Launch SDK 0.1.10](https://github.com/spf86/licentivo-launch-sdk/releases/tag/v0.1.10) · Licentivo SDK 0.11.9. Verify payments and application access in your own sandbox before enabling live sales.
+
 For HTTP tests on customer machines or private networks, follow [the two HTTP permissions, generated SDK options, and HTTPS migration guide in 14 languages](http-testing/README.md). A server switch does not update an installed SDK or change its configured URL.
 
 This guide applies to the Licentivo provider. To connect a merchant-owned licensing system without Licentivo, use [the custom licensing API and integration flow](external-licensing.md), select `custom_http` for the product/environment and retain that system's runtime SDK.

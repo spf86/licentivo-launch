@@ -108,7 +108,7 @@ func RenderDocumentMarkdown(body string) string {
 		}
 		if m := documentHeading.FindStringSubmatch(line); m != nil {
 			heading++
-			level := strconv.Itoa(len(m[1]))
+			level := strconv.Itoa(max(2, len(m[1])))
 			out.WriteString(`<h` + level + ` id="section-` + strconv.Itoa(heading) + `">` + documentInlineHTML(m[2]) + `</h` + level + `>`)
 			i++
 			continue

@@ -29,7 +29,7 @@ func TestDocumentsPublishSnapshotsAndKeepDraftPrivate(t *testing.T) {
 	c.SEO.Title = "PRIVATE_META"
 	c.Slug = "private-draft-link"
 	change(DocumentCommand{Action: "save_article", ID: id, Content: c})
-	groups, err := publishedDocuments(marshal(v.Groups))
+	groups, err := publishedDocuments(marshal(v.Groups), "en", "en")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestDocumentsPublishSnapshotsAndKeepDraftPrivate(t *testing.T) {
 		t.Fatal("old published slug was not retained", a)
 	}
 	change(DocumentCommand{Action: "unpublish_article", ID: id})
-	groups, err = publishedDocuments(marshal(v.Groups))
+	groups, err = publishedDocuments(marshal(v.Groups), "en", "en")
 	if err != nil || len(groups) != 0 {
 		t.Fatal("unpublished article is still public", groups, err)
 	}
@@ -85,6 +85,50 @@ func TestDocumentsReorderAcrossCustomGroupsAndReserveOldSlugs(t *testing.T) {
 	c.Slug = "first-url"
 	if err := applyDocumentCommand(&v, DocumentCommand{Action: "save_article", ID: other, Content: c}); err == nil {
 		t.Fatal("a historical slug was reused by another article")
+	}
+}
+
+func TestReviewedTranslationSnapshots(t *testing.T) {
+	source := DocumentContent{Title: "Source", Slug: "install", Body: "Current"}
+	at := now()
+	v := DocumentLibraryView{SourceLocale: "en", Groups: []DocumentGroup{{ID: "g", Articles: []DocumentArticle{{ID: "a", Draft: source, Published: &source, PublishedAt: &at}}}}}
+	change := func(action, locale string, c DocumentContent) {
+		t.Helper()
+		if err := applyDocumentCommand(&v, DocumentCommand{Action: action, ID: "a", Locale: locale, Content: c}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() PublishedDocument {
+		t.Helper()
+		groups, err := publishedDocuments(marshal(v.Groups), "de", "en")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return groups[0].Articles[0]
+	}
+	tr := DocumentContent{Title: "Installation", Body: "Anleitung"}
+	change("save_article", "de", tr)
+	if read().ContentLocale != "en" {
+		t.Fatal("draft is publicly visible")
+	}
+	change("publish_article", "de", tr)
+	tr.Body = "private draft"
+	change("save_article", "de", tr)
+	if doc := read(); doc.Body != "Anleitung" || doc.Slug != "install" {
+		t.Fatal(doc)
+	}
+	updated := source
+	updated.Slug = "setup"
+	change("save_article", "", updated)
+	change("publish_article", "", updated)
+	if doc := read(); doc.ContentLocale != "de" || doc.Slug != "setup" {
+		t.Fatal(doc)
+	}
+	updated.Body = "New procedure"
+	change("save_article", "", updated)
+	change("publish_article", "", updated)
+	if read().ContentLocale != "en" || v.Groups[0].Articles[0].Translations["de"].Draft.Body != "private draft" {
+		t.Fatal("source revision or translation draft was lost")
 	}
 }
 

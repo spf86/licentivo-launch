@@ -73,7 +73,7 @@ func productDocuments(site app.SiteView, locale, slug string) []publicDocument {
 	}
 	for _, group := range site.Product.DocumentGroups {
 		for _, article := range group.Articles {
-			out = append(out, publicDocument{Key: article.Slug, Title: article.Title, Body: article.Body, URL: publicPath(locale, "docs", slug, article.Slug)})
+			out = append(out, publicDocument{Key: article.Slug, Title: article.Title, Body: article.Body, URL: publicPath(article.ContentLocale, "docs", slug, article.Slug)})
 		}
 	}
 	return out
@@ -240,15 +240,12 @@ func (a *application) publicStorefront(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if !other.TranslationReady && candidate.Code != other.SourceLocale {
-			continue
-		}
 		metadata, e := a.service.PublicSEOMetadata(r.Context(), other, kind, document)
 		if e != nil {
 			publicError(w, r, e)
 			return
 		}
-		if metadata.NoIndex {
+		if metadata.NoIndex || metadata.Canonical != a.service.PublicURL()+publicPath(candidate.Code, kind, slug, document) {
 			continue
 		}
 		view.Links = append(view.Links, publicLink{Name: candidate.Name, Locale: candidate.Code, URL: a.service.PublicURL() + publicPath(candidate.Code, kind, slug, document)})
@@ -345,9 +342,6 @@ func (a *application) publicSitemap(w http.ResponseWriter, r *http.Request) {
 			if e != nil {
 				publicError(w, r, e)
 				return
-			}
-			if !site.TranslationReady && site.Locale != site.SourceLocale {
-				continue
 			}
 			pages := []struct{ kind, document string }{{"home", ""}}
 			if slug != "" {
