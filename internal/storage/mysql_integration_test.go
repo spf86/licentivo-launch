@@ -83,6 +83,35 @@ func TestMySQLBaseline(t *testing.T) {
 			t.Fatal("expected an empty document library", err, libraries)
 		}
 	})
+	t.Run("restore retires previously submitted AI tasks", func(t *testing.T) {
+		snap, err := MakeSnapshot(ctx, db, make([]byte, 32), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().UTC()
+		id := "10000000-0000-4000-8000-000000000023"
+		row := AITask{ID: id, RequestKey: id, Kind: "video", Status: "submitted", RemoteID: "old-receipt", Input: json.RawMessage(`{}`), Result: json.RawMessage(`{}`), AvailableAt: at, CreatedAt: at, UpdatedAt: at}
+		for i, table := range snap.Tables {
+			if table.Name == "ai_tasks" {
+				snap.Tables[i].Rows, err = json.Marshal([]AITask{row})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		tx := db.Begin()
+		if tx.Error != nil {
+			t.Fatal(tx.Error)
+		}
+		defer tx.Rollback()
+		if err := RestoreSnapshot(ctx, tx, snap); err != nil {
+			t.Fatal(err)
+		}
+		var saved AITask
+		if err := tx.First(&saved, "id = ?", id).Error; err != nil || saved.Status != "unknown" || saved.RemoteID != row.RemoteID {
+			t.Fatal("submitted receipt lost on restore", saved.Status, err)
+		}
+	})
 	pool, err := db.DB()
 	if err != nil {
 		t.Fatal(err)

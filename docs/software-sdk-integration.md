@@ -2,13 +2,13 @@
 
 Customers sign in to the desktop app with their store account. The Launch SDK exchanges their identity with Licentivo and checks permission before each protected action.
 
-[Launch Server 0.3.11-beta](https://github.com/spf86/licentivo-launch/releases/tag/v0.3.11-beta) · [Launch SDK 0.1.10](https://github.com/spf86/licentivo-launch-sdk/releases/tag/v0.1.10) · Licentivo SDK 0.11.9. Verify payments and application access in your own sandbox before enabling live sales.
+[Launch Server 0.3.12-beta](https://github.com/spf86/licentivo-launch/releases/tag/v0.3.12-beta) · [Launch SDK 0.1.10](https://github.com/spf86/licentivo-launch-sdk/releases/tag/v0.1.10) · Licentivo SDK 0.11.9. Verify payments and application access in your own sandbox before enabling live sales.
 
 For HTTP tests on customer machines or private networks, follow [the two HTTP permissions, generated SDK options, and HTTPS migration guide in 14 languages](http-testing/README.md). A server switch does not update an installed SDK or change its configured URL.
 
 This guide applies to the Licentivo provider. To connect a merchant-owned licensing system without Licentivo, use [the custom licensing API and integration flow](external-licensing.md), select `custom_http` for the product/environment and retain that system's runtime SDK.
 
-The current source baseline is Launch server **0.3.11-beta**, Launch package **0.1.10** and embedded official SDK **0.11.9**, using account identity exchange. Check the [compatibility matrix](sdk-compatibility.md) for required Licentivo endpoints, the device-information backend revision, package evidence and upgrade order. See [the responsibility and purchase-sync contract](account-purchase-boundary.md) for migration and server-side session revocation. Public releases and uncommitted source changes have separate evidence.
+The current source baseline is Launch server **0.3.12-beta**, Launch package **0.1.10** and embedded official SDK **0.11.9**, using account identity exchange. Check the [compatibility matrix](sdk-compatibility.md) for required Licentivo endpoints, the device-information backend revision, package evidence and upgrade order. See [the responsibility and purchase-sync contract](account-purchase-boundary.md) for migration and server-side session revocation. Public releases and uncommitted source changes have separate evidence.
 
 Launch owns merchant accounts, orders, prices, renewal/upgrade quotes, refunds and absolute purchased dates. Licentivo owns licenses, policies, device allowances, authorization sessions, signed permissions and runtime decisions. A successful Launch login or synchronized purchase is never permission to execute protected work.
 

@@ -74,7 +74,12 @@ func (s *Service) ReceivePaymentWebhook(ctx context.Context, accountID string, h
 		if err != nil {
 			return err
 		}
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&storage.PaymentEvent{ID: id, AccountID: accountID, ExternalEventID: event.ID, Kind: event.Kind, BodyHash: sum[:], BodyCiphertext: sealed, VerifiedPayload: marshal(event), Status: "pending", VerifiedAt: now()}).Error; err != nil {
+		received := now()
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&storage.PaymentEvent{
+			ID: id, AccountID: accountID, ExternalEventID: event.ID, Kind: event.Kind,
+			BodyHash: sum[:], BodyCiphertext: sealed, VerifiedPayload: marshal(event), Status: "pending",
+			ReceivedAt: received, VerifiedAt: received, AvailableAt: received,
+		}).Error; err != nil {
 			return err
 		}
 		var stored storage.PaymentEvent
@@ -104,7 +109,13 @@ func (s *Service) ProcessPaymentEvent(ctx context.Context) (handled bool, proces
 		return false, err
 	}
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Where("(status = 'pending' AND available_at <= ?) OR (status = 'running' AND lease_until < ?)", now(), now()).Order("received_at,id").First(&row).Error; err != nil {
+		at := now()
+		// Older receipts used MySQL's clock for both initial timestamps. They
+		// are ready on arrival even when that clock was ahead of the worker.
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
+			Where(`(status = 'pending' AND (available_at <= ? OR (attempts = 0 AND available_at = received_at)))
+				OR (status = 'running' AND lease_until < ?)`, at, at).
+			Order("received_at,id").First(&row).Error; err != nil {
 			return err
 		}
 		row.Attempts++

@@ -329,7 +329,7 @@ func (s *Service) Site(ctx context.Context, environment, productSlug, requestedL
 		}
 		if translated, ok := s.localizedProductView(ctx, productView, locale, source); ok {
 			productView = translated
-		} else {
+		} else if productSlug == "" || product.Slug == productSlug {
 			view.TranslationReady = false
 		}
 		productView.DocumentGroups, err = s.publicDocumentGroups(ctx, product.ID, locale, source)

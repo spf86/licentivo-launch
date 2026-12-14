@@ -26,7 +26,7 @@ These APIs describe the current source. Check the installed package's methods an
 
 ## Long-task boundary
 
-Launch SDK 0.1.10 embeds Licentivo SDK 0.11.9 with original-reservation renewal in all nine languages. Deploy the matching Licentivo backend and Launch server 0.3.11-beta. The runtime repeats the original reserve request during business execution, keeping the same operation ID, reservation ID and quantity. The server's default reservation TTL remains 900 seconds.
+Launch SDK 0.1.10 embeds Licentivo SDK 0.11.9 with original-reservation renewal in all nine languages. Deploy the matching Licentivo backend and Launch server 0.3.12-beta. The runtime repeats the original reserve request during business execution, keeping the same operation ID, reservation ID and quantity. The server's default reservation TTL remains 900 seconds.
 
 Renewal does not extend authorization or cross the original UTC metering-period boundary, and an expired reservation cannot be revived. Preserve a successful business result when renewal or settlement is uncertain; retain the pending journal and resolve from the actual durable result instead of rerunning work.
 

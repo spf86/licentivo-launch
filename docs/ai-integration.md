@@ -1,6 +1,6 @@
 # 使用 AI 接入 Licentivo Launch
 
-> 当前源码采用账号身份交换：Launch 服务端 `0.3.11-beta` → Launch SDK `0.1.10` → 内置官方 SDK `0.11.9`。服务端能力、发行包与本地修订的区别见[版本兼容性指南](sdk-compatibility.md)，职责和迁移约束见[购买期限与账号 SDK 边界](account-purchase-boundary.md)。
+> 当前源码采用账号身份交换：Launch 服务端 `0.3.12-beta` → Launch SDK `0.1.10` → 内置官方 SDK `0.11.9`。服务端能力、发行包与本地修订的区别见[版本兼容性指南](sdk-compatibility.md)，职责和迁移约束见[购买期限与账号 SDK 边界](account-purchase-boundary.md)。
 
 Launch 后台的 **运营工具 → AI 快速接入** 会生成一份可交给 AI 编程工具的英文任务说明。它使用当前商店、已有软件和已发布套餐的真实公开配置，并要求 AI 安装公开的 Launch 客户端包、调用真实 API、把权限检查放到业务操作中，再完成接入测试。
 

@@ -122,6 +122,9 @@ func RestoreSnapshot(ctx context.Context, db *gorm.DB, snap Snapshot) error {
 			}
 		}
 		at := time.Now().UTC()
+		if err := retireAIVideo(tx); err != nil {
+			return err
+		}
 		// A restore cannot replay paid AI calls or previously approved changes.
 		if err := tx.Model(&AITask{}).Where("status IN ?", []string{"queued", "running", "submitted", "awaiting_confirmation"}).Updates(map[string]any{"status": "cancelled", "lease_until": nil, "error": "从备份恢复后已取消，请重新提出请求并确认", "updated_at": at}).Error; err != nil {
 			return err

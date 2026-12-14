@@ -397,6 +397,30 @@ func TestApplicationFlows(t *testing.T) {
 	if !english.TranslationReady || english.Locale != "en" || !strings.HasPrefix(english.Brand.Name, "EN-US · ") || english.Product == nil || !strings.HasPrefix(english.Product.Name, "EN-US · ") || len(english.Plans) != 1 || !strings.HasPrefix(english.Plans[0].Name, "EN-US · ") || !strings.HasPrefix(english.Plans[0].Summary, "EN-US · ") || len(english.Plans[0].Highlights) != 2 || !strings.HasPrefix(english.Plans[0].Highlights[0], "EN-US · ") || english.UI["nav.products"] != "Products" {
 		t.Fatalf("localized catalog was not served: %+v", english)
 	}
+	t.Run("untranslated sibling only affects pages that display it", func(t *testing.T) {
+		sibling := storage.Product{ID: newFixtureID(t), Slug: "untranslated-sibling", Name: "Another product", Content: json.RawMessage(`{}`), Status: "published"}
+		if err := db.Create(&sibling).Error; err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := db.Delete(&sibling).Error; err != nil {
+				t.Error(err)
+			}
+		})
+		for _, page := range []struct {
+			path    string
+			noIndex bool
+		}{
+			{"/en/products/" + savedProduct.Slug, false},
+			{"/en/products/" + sibling.Slug, true},
+			{"/en/", true},
+		} {
+			w := a.request("GET", page.path, nil, nil)
+			if w.Code != 200 || (w.Header().Get("X-Robots-Tag") == "noindex") != page.noIndex {
+				t.Errorf("%s: HTTP %d, X-Robots-Tag %q, want noindex=%v", page.path, w.Code, w.Header().Get("X-Robots-Tag"), page.noIndex)
+			}
+		}
+	})
 	sandbox := data[app.SiteView](t, a.request("GET", "/api/v1/site?environment=sandbox", nil, nil))
 	if len(sandbox.Plans) != 1 || sandbox.Plans[0].AmountMinor != 1299 || !sandbox.Plans[0].PreviewOnly {
 		t.Fatal("sandbox publication failed")

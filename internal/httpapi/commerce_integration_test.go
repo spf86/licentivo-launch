@@ -82,8 +82,26 @@ func testCommerce(a *testApp, admin, customer *browser, credentials map[string]s
 	for range 3 {
 		a.expect(a.request("POST", "/api/v1/webhooks/payments/"+accountID, body, nil, func(r *http.Request) { r.Header.Set("Stripe-Signature", signature) }), 200)
 	}
+	var receipt storage.PaymentEvent
+	if err := a.db.First(&receipt, "account_id = ? AND external_event_id = ?", accountID, "evt_account_repeat_test").Error; err != nil {
+		t.Fatal(err)
+	}
+	if !receipt.AvailableAt.Equal(receipt.VerifiedAt) {
+		t.Error("new callback did not use the verification time for its first attempt")
+	}
+	// Earlier releases used the database clock for both receipt timestamps.
+	ahead := time.Now().UTC().Add(time.Hour)
+	if err := a.db.Model(&receipt).Updates(map[string]any{"received_at": ahead, "available_at": ahead, "attempts": 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if handled, err := service.ProcessPaymentEvent(ctx); err != nil || handled {
+		t.Fatalf("retried a callback before its backoff expired: handled=%v, err=%v", handled, err)
+	}
+	if err := a.db.Model(&receipt).Update("attempts", 0).Error; err != nil {
+		t.Fatal(err)
+	}
 	if handled, err := service.ProcessPaymentEvent(ctx); err != nil || !handled {
-		t.Fatalf("payment event: %v", err)
+		t.Fatalf("verified callback with an ahead database clock: handled=%v, err=%v", handled, err)
 	}
 	paid := data[app.CheckoutView](t, a.request("GET", "/api/v1/orders/"+order.ID, nil, customer))
 	foundPurchase := false
