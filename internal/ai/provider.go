@@ -51,10 +51,13 @@ type Model struct {
 }
 
 func (c *Client) Models(ctx context.Context, p Provider) ([]Model, error) {
-	if p.Capability != "chat" {
+	if p.Capability == "image" {
+		if err := Validate(p); err != nil {
+			return nil, err
+		}
 		return []Model{{ID: p.Model, Name: p.Model}}, nil
 	}
-	data, err := c.request(ctx, p, "GET", "/models", nil, 2<<20, false)
+	data, err := c.request(ctx, p, "GET", "/models", nil, 2<<20)
 	if err != nil {
 		return nil, err
 	}
@@ -95,6 +98,23 @@ func (c *Client) Models(ctx context.Context, p Provider) ([]Model, error) {
 
 type Client struct{ HTTP *http.Client }
 
+var errTemporaryRead = errors.New("AI 服务暂时无法读取结果")
+
+// Only a read can be retried without issuing another generation request.
+// A zero status means the connection or response body could not be read.
+func providerReadError(method string, status int, message string) error {
+	if method == http.MethodGet {
+		switch {
+		case status == 0:
+			return errTemporaryRead
+		case status == http.StatusRequestTimeout, status == http.StatusTooManyRequests, status >= 500 && status < 600:
+			return fmt.Errorf("%w (HTTP %d)", errTemporaryRead, status)
+		}
+	}
+	return errors.New(message)
+}
+
+var callIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,200}$`)
 var callNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,80}$`)
 
 func validateAnswer(m Message) error {
@@ -103,7 +123,7 @@ func validateAnswer(m Message) error {
 	}
 	seen := map[string]bool{}
 	for _, call := range m.ToolCalls {
-		if !callNamePattern.MatchString(call.Function.Name) || !remoteIDPattern.MatchString(call.ID) || seen[call.ID] || len(call.Function.Arguments) > 512<<10 {
+		if !callNamePattern.MatchString(call.Function.Name) || !callIDPattern.MatchString(call.ID) || seen[call.ID] || len(call.Function.Arguments) > 512<<10 {
 			return errors.New("AI 工具调用格式无效")
 		}
 		seen[call.ID] = true
@@ -188,8 +208,8 @@ func Validate(p Provider) error {
 			return errors.New("Claude 协议仅支持聊天")
 		}
 	case "dashscope":
-		if p.Capability != "video" && p.Capability != "image" {
-			return errors.New("百炼媒体协议用于图片或视频生成")
+		if p.Capability != "image" {
+			return errors.New("百炼图片协议仅支持生图")
 		}
 	default:
 		return errors.New("不支持的 AI 协议")
@@ -197,7 +217,7 @@ func Validate(p Provider) error {
 	return nil
 }
 
-func (c *Client) request(ctx context.Context, p Provider, method, path string, body any, limit int64, async bool) ([]byte, error) {
+func (c *Client) request(ctx context.Context, p Provider, method, path string, body any, limit int64) ([]byte, error) {
 	if err := Validate(p); err != nil {
 		return nil, err
 	}
@@ -220,20 +240,20 @@ func (c *Client) request(ctx context.Context, p Provider, method, path string, b
 	} else {
 		req.Header.Set("Authorization", "Bearer "+p.Key)
 	}
-	if async {
-		req.Header.Set("X-DashScope-Async", "enable")
-	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, errors.New("AI 服务连接失败或超时；未自动重复计费请求")
+		return nil, providerReadError(method, 0, "AI 服务连接失败或超时；未自动重复计费请求")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("AI 服务返回 HTTP %d，请检查模型、密钥和额度", resp.StatusCode)
+		return nil, providerReadError(method, resp.StatusCode, fmt.Sprintf("AI 服务返回 HTTP %d，请检查模型、密钥和额度", resp.StatusCode))
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || int64(len(data)) > limit {
-		return nil, errors.New("AI 响应过大或读取失败")
+	if err != nil {
+		return nil, providerReadError(method, 0, "AI 响应读取失败")
+	}
+	if int64(len(data)) > limit {
+		return nil, errors.New("AI 响应过大")
 	}
 	return data, nil
 }
@@ -278,7 +298,7 @@ func (c *Client) Chat(ctx context.Context, p Provider, messages []Message, tools
 		body["tools"] = wire
 		body["tool_choice"] = "auto"
 	}
-	data, err := c.request(ctx, p, "POST", "/chat/completions", body, 2<<20, false)
+	data, err := c.request(ctx, p, "POST", "/chat/completions", body, 2<<20)
 	if err != nil {
 		return Message{}, err
 	}
@@ -354,7 +374,7 @@ func (c *Client) claude(ctx context.Context, p Provider, messages []Message, too
 	if len(tw) > 0 {
 		body["tools"] = tw
 	}
-	data, err := c.request(ctx, p, "POST", "/messages", body, 2<<20, false)
+	data, err := c.request(ctx, p, "POST", "/messages", body, 2<<20)
 	if err != nil {
 		return Message{}, err
 	}
@@ -398,7 +418,7 @@ func (c *Client) Image(ctx context.Context, p Provider, prompt, size string) ([]
 	}
 	if p.Protocol == "dashscope" {
 		body := map[string]any{"model": p.Model, "input": map[string]any{"messages": []map[string]any{{"role": "user", "content": []map[string]string{{"text": prompt}}}}}, "parameters": map[string]any{"size": strings.ReplaceAll(size, "x", "*"), "n": 1}}
-		data, err := c.request(ctx, p, "POST", "/services/aigc/image-generation/generation", body, 2<<20, false)
+		data, err := c.request(ctx, p, "POST", "/services/aigc/image-generation/generation", body, 2<<20)
 		if err != nil {
 			return nil, "", err
 		}
@@ -422,7 +442,7 @@ func (c *Client) Image(ctx context.Context, p Provider, prompt, size string) ([]
 	if !strings.HasPrefix(p.Model, "gpt-image") {
 		body["response_format"] = "b64_json"
 	}
-	data, err := c.request(ctx, p, "POST", "/images/generations", body, 32<<20, false)
+	data, err := c.request(ctx, p, "POST", "/images/generations", body, 32<<20)
 	if err != nil {
 		return nil, "", err
 	}
@@ -442,52 +462,10 @@ func (c *Client) Image(ctx context.Context, p Provider, prompt, size string) ([]
 		}
 		return raw, "", nil
 	}
+	if out.Data[0].URL == "" {
+		return nil, "", errors.New("图片响应缺少内容或下载地址")
+	}
 	return nil, out.Data[0].URL, nil
-}
-
-var remoteIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,200}$`)
-
-type Video struct{ ID, Status, URL string }
-
-func (c *Client) Video(ctx context.Context, p Provider, id, prompt, size string, seconds int) (Video, error) {
-	if p.Capability != "video" || p.Protocol != "dashscope" {
-		return Video{}, errors.New("请配置通义万相视频模型")
-	}
-	method, path, async := "GET", "/tasks/"+id, false
-	var body any
-	if id == "" {
-		method, path, async = "POST", "/services/aigc/video-generation/video-synthesis", true
-		if seconds == 0 {
-			seconds = 5
-		}
-		if seconds < 2 || seconds > 15 {
-			return Video{}, errors.New("视频时长须为2至15秒")
-		}
-		if size == "" {
-			size = "1280*720"
-		}
-		if size != "1280*720" && size != "720*1280" && size != "1920*1080" {
-			return Video{}, errors.New("视频尺寸无效")
-		}
-		body = map[string]any{"model": p.Model, "input": map[string]any{"prompt": prompt}, "parameters": map[string]any{"size": size, "duration": seconds}}
-	} else if !remoteIDPattern.MatchString(id) {
-		return Video{}, errors.New("视频任务编号无效")
-	}
-	data, err := c.request(ctx, p, method, path, body, 1<<20, async)
-	if err != nil {
-		return Video{}, err
-	}
-	var out struct {
-		Output struct {
-			ID     string `json:"task_id"`
-			Status string `json:"task_status"`
-			URL    string `json:"video_url"`
-		} `json:"output"`
-	}
-	if json.Unmarshal(data, &out) != nil || !remoteIDPattern.MatchString(out.Output.ID) {
-		return Video{}, errors.New("视频任务响应无效")
-	}
-	return Video{out.Output.ID, out.Output.Status, out.Output.URL}, nil
 }
 
 // FetchMedia never forwards the API key to a provider-supplied download URL.
@@ -502,21 +480,38 @@ func (c *Client) FetchMedia(ctx context.Context, raw string, limit int64) ([]byt
 		return nil, err
 	}
 	u.RawQuery = query
-	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
+	data, err := c.fetchMedia(ctx, u.String(), limit)
+	if !errors.Is(err, errTemporaryRead) {
+		return data, err
+	}
+	// Retry only the signed download. Image() is the separately billed POST.
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(time.Second):
+		return c.fetchMedia(ctx, u.String(), limit)
+	}
+}
+
+func (c *Client) fetchMedia(ctx context.Context, rawURL string, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
 	if err != nil {
 		return nil, errors.New("生成文件地址无效")
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, errors.New("生成文件下载失败")
+		return nil, errTemporaryRead
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil, errors.New("生成文件尚不可下载")
+		return nil, providerReadError(http.MethodGet, resp.StatusCode, "生成文件尚不可下载")
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || len(data) == 0 || int64(len(data)) > limit {
-		return nil, errors.New("生成文件过大或读取失败")
+	if err != nil {
+		return nil, errTemporaryRead
+	}
+	if len(data) == 0 || int64(len(data)) > limit {
+		return nil, errors.New("生成文件为空或超过大小限制")
 	}
 	return data, nil
 }

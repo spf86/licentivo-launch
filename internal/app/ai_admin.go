@@ -62,7 +62,7 @@ func (s *Service) AIProviders(ctx context.Context, p Principal) ([]AIProviderVie
 		return nil, ErrForbidden
 	}
 	var rows []storage.AIProvider
-	if err := s.db.WithContext(ctx).Order("updated_at,id").Find(&rows).Error; err != nil {
+	if err := s.db.WithContext(ctx).Where("capability IN ?", []string{"chat", "image"}).Order("updated_at,id").Find(&rows).Error; err != nil {
 		return nil, ErrStorage
 	}
 	out := make([]AIProviderView, 0, len(rows))
@@ -153,6 +153,9 @@ func (s *Service) SaveAIProvider(ctx context.Context, p Principal, in AIProvider
 
 func (s *Service) aiProvider(ctx context.Context, id, capability string) (storage.AIProvider, ai.Provider, error) {
 	var row storage.AIProvider
+	if capability != "chat" && capability != "image" {
+		return row, ai.Provider{}, problem(409, "AI_MODEL_UNAVAILABLE", "该模型能力已停用，请选择聊天或图片模型")
+	}
 	q := s.db.WithContext(ctx).Where("enabled = ? AND capability = ?", true, capability)
 	if id != "" {
 		q = q.Where("id = ?", id)
@@ -191,23 +194,27 @@ type AIArtifactView struct {
 	URL      string `json:"url"`
 }
 type AITaskView struct {
-	CancelRequested bool            `json:"cancel_requested"`
-	ID              string          `json:"id"`
-	ConversationID  string          `json:"conversation_id"`
-	Kind            string          `json:"kind"`
-	Title           string          `json:"title"`
-	Action          string          `json:"action"`
-	Input           json.RawMessage `json:"input"`
-	Result          json.RawMessage `json:"result"`
-	Status          string          `json:"status"`
-	Error           string          `json:"error"`
-	Progress        int             `json:"progress"`
-	CreatedAt       time.Time       `json:"created_at"`
-	UpdatedAt       time.Time       `json:"updated_at"`
+	AutoApproved         bool            `json:"auto_approved,omitempty"`
+	ParentTaskID         string          `json:"parent_task_id,omitempty"`
+	AutoApprovalDisabled bool            `json:"auto_approval_disabled,omitempty"`
+	RemoteID             string          `json:"remote_id,omitempty"`
+	CancelRequested      bool            `json:"cancel_requested"`
+	ID                   string          `json:"id"`
+	ConversationID       string          `json:"conversation_id"`
+	Kind                 string          `json:"kind"`
+	Title                string          `json:"title"`
+	Action               string          `json:"action"`
+	Input                json.RawMessage `json:"input"`
+	Result               json.RawMessage `json:"result"`
+	Status               string          `json:"status"`
+	Error                string          `json:"error"`
+	Progress             int             `json:"progress"`
+	CreatedAt            time.Time       `json:"created_at"`
+	UpdatedAt            time.Time       `json:"updated_at"`
 }
 
 func aiTaskView(t storage.AITask) AITaskView {
-	return AITaskView{t.CancelRequested, t.ID, t.ConversationID, t.Kind, t.Title, t.Action, t.Input, t.Result, t.Status, t.Error, t.Progress, t.CreatedAt, t.UpdatedAt}
+	return AITaskView{AutoApproved: t.AutoApproved, ParentTaskID: t.ParentTaskID, AutoApprovalDisabled: t.AutoApprovalDisabled, RemoteID: t.RemoteID, CancelRequested: t.CancelRequested, ID: t.ID, ConversationID: t.ConversationID, Kind: t.Kind, Title: t.Title, Action: t.Action, Input: t.Input, Result: t.Result, Status: t.Status, Error: t.Error, Progress: t.Progress, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt}
 }
 func (s *Service) AITask(ctx context.Context, p Principal, id string) (map[string]any, error) {
 	if !p.IsAdmin() {
@@ -276,15 +283,44 @@ func (s *Service) AIConversation(ctx context.Context, p Principal, id string) (m
 	var artifacts []storage.AIArtifact
 	var tasks []storage.AITask
 	db := s.db.WithContext(ctx)
-	if db.Where("conversation_id = ?", id).Order("created_at DESC,id DESC").Limit(200).Find(&msgs).Error != nil || db.Where("conversation_id = ? AND owner_id = ?", id, p.User.ID).Order("created_at,id").Limit(200).Find(&artifacts).Error != nil || db.Where("conversation_id = ? AND owner_id = ?", id, p.User.ID).Order("created_at DESC,id DESC").Limit(100).Find(&tasks).Error != nil {
+	if db.Where("conversation_id = ?", id).Order("created_at DESC,id DESC").Limit(200).Find(&msgs).Error != nil {
 		return nil, ErrStorage
 	}
+	owned := func() *gorm.DB { return db.Where("conversation_id = ? AND owner_id = ?", id, p.User.ID) }
+	if owned().Order("created_at DESC,id DESC").Limit(200).Find(&artifacts).Error != nil {
+		return nil, ErrStorage
+	}
+	// Keep the worker and outstanding decisions visible in long conversations.
+	if owned().Order("CASE WHEN status IN ('queued','running','awaiting_confirmation','paused') THEN 0 ELSE 1 END,created_at DESC,id DESC").Limit(100).Omit("checkpoint").Find(&tasks).Error != nil {
+		return nil, ErrStorage
+	}
+	slices.Reverse(artifacts)
 	slices.Reverse(msgs)
 	mv := []AIMessageView{}
 	av := []AIArtifactView{}
 	tv := []AITaskView{}
+	var fileIDs []string
 	for _, m := range msgs {
-		mv = append(mv, AIMessageView{aiMessageFiles(m.Files), m.ID, m.Role, m.Content, m.TaskID, m.CreatedAt})
+		files := aiMessageFiles(m.Files)
+		for _, file := range files {
+			fileIDs = append(fileIDs, file.ID)
+		}
+		mv = append(mv, AIMessageView{files, m.ID, m.Role, m.Content, m.TaskID, m.CreatedAt})
+	}
+	if len(fileIDs) > 0 {
+		var available []string
+		if err := db.Model(&storage.AIUpload{}).Where("id IN ? AND owner_id = ? AND conversation_id = ? AND expires_at > ?", fileIDs, p.User.ID, id, now()).Pluck("id", &available).Error; err != nil {
+			return nil, ErrStorage
+		}
+		urls := make(map[string]string, len(available))
+		for _, fileID := range available {
+			urls[fileID] = "/api/v1/admin/ai/uploads/" + fileID
+		}
+		for _, message := range mv {
+			for i := range message.Files {
+				message.Files[i].URL = urls[message.Files[i].ID]
+			}
+		}
 	}
 	for _, a := range artifacts {
 		av = append(av, aiArtifactView(a))
@@ -296,12 +332,13 @@ func (s *Service) AIConversation(ctx context.Context, p Principal, id string) (m
 }
 
 type AIChatInput struct {
-	Model      string   `json:"model"`
-	Files      []string `json:"files,omitempty"`
-	Planning   bool     `json:"planning,omitempty"`
-	Content    string   `json:"content"`
-	ProviderID string   `json:"provider_id"`
-	RequestKey string   `json:"request_key"`
+	AutoApprove []string `json:"auto_approve,omitempty"`
+	Model       string   `json:"model"`
+	Files       []string `json:"files,omitempty"`
+	Planning    bool     `json:"planning,omitempty"`
+	Content     string   `json:"content"`
+	ProviderID  string   `json:"provider_id"`
+	RequestKey  string   `json:"request_key"`
 }
 
 func aiRequestKey(owner, key string) string {
@@ -313,6 +350,9 @@ func (s *Service) SendAIMessage(ctx context.Context, p Principal, id string, in 
 		return AITaskView{}, ErrForbidden
 	}
 	in.Content = strings.TrimSpace(in.Content)
+	if !validAIApprovalScopes(in.AutoApprove) {
+		return AITaskView{}, ErrInvalid
+	}
 	if (in.Content == "" && len(in.Files) == 0) || len(in.Content) > 16000 || len(in.RequestKey) < 16 || len(in.RequestKey) > 100 || len(in.Files) > 4 {
 		return AITaskView{}, ErrInvalid
 	}
@@ -326,7 +366,7 @@ func (s *Service) SendAIMessage(ctx context.Context, p Principal, id string, in 
 		err := tx.First(&task, "request_key = ?", key).Error
 		if err == nil {
 			var previous aiTurn
-			if task.ConversationID != id || ai.Decode(task.Input, &previous) != nil || previous.Content != in.Content || !slices.Equal(previous.Files, in.Files) || (in.ProviderID != "" && in.ProviderID != task.ProviderID) || (in.Model != "" && in.Model != task.Model) || ((task.Kind == "planning") != in.Planning) {
+			if task.ConversationID != id || ai.Decode(task.Input, &previous) != nil || previous.Content != in.Content || !slices.Equal(previous.AutoApprove, in.AutoApprove) || !slices.Equal(previous.Files, in.Files) || (in.ProviderID != "" && in.ProviderID != task.ProviderID) || (in.Model != "" && in.Model != task.Model) || ((task.Kind == "planning") != in.Planning) {
 				return problem(409, "AI_REQUEST_CONFLICT", "请求标识已用于其他消息")
 			}
 			return nil
@@ -342,12 +382,23 @@ func (s *Service) SendAIMessage(ctx context.Context, p Principal, id string, in 
 			return problem(409, "AI_BUSY", "当前对话正在处理，请等待完成")
 		}
 		provider := in.ProviderID
-		if provider == "" {
-			provider = c.ProviderID
+		if provider == "" && c.ProviderID != "" {
+			var saved storage.AIProvider
+			if err := tx.Select("capability").First(&saved, "id = ?", c.ProviderID).Error; err != nil {
+				return err
+			}
+			if saved.Capability == "chat" {
+				provider = c.ProviderID
+			}
 		}
 		pr, selected, err := s.aiSelectedProvider(ctx, provider, "chat", in.Model)
 		if err != nil {
 			return err
+		}
+		if in.Model == "" && pr.ID == c.ProviderID && c.Model != "" && c.Model != selected.Model {
+			if saved, err := aiSelectModel(pr, c.Model); err == nil {
+				selected.Model = saved
+			}
 		}
 		taskID, err := newID()
 		if err != nil {
@@ -365,7 +416,7 @@ func (s *Service) SendAIMessage(ctx context.Context, p Principal, id string, in 
 		if in.Planning {
 			kind = "planning"
 		}
-		task = storage.AITask{ID: taskID, OwnerID: p.User.ID, ConversationID: id, ProviderID: pr.ID, Model: selected.Model, RequestKey: key, Kind: kind, Title: title, Input: marshal(aiTurn{Content: in.Content, Files: in.Files}), Result: marshal(map[string]any{}), Status: "queued", AvailableAt: now(), CreatedAt: now(), UpdatedAt: now()}
+		task = storage.AITask{ID: taskID, OwnerID: p.User.ID, ConversationID: id, ProviderID: pr.ID, Model: selected.Model, RequestKey: key, Kind: kind, Title: title, Input: marshal(aiTurn{Content: in.Content, Files: in.Files, AutoApprove: in.AutoApprove}), Result: marshal(map[string]any{}), Status: "queued", AvailableAt: now(), CreatedAt: now(), UpdatedAt: now()}
 		if err := tx.Create(&task).Error; err != nil {
 			return err
 		}
@@ -407,7 +458,7 @@ func (s *Service) AITasks(ctx context.Context, p Principal, status string, limit
 	}
 	var count int64
 	var rows []storage.AITask
-	if q.Count(&count).Error != nil || q.Order("created_at DESC,id DESC").Limit(limit).Offset(offset).Find(&rows).Error != nil {
+	if q.Count(&count).Error != nil || q.Order("created_at DESC,id DESC").Limit(limit).Offset(offset).Omit("checkpoint").Find(&rows).Error != nil {
 		return nil, ErrStorage
 	}
 	out := []AITaskView{}
@@ -445,7 +496,31 @@ func (s *Service) DecideAITask(ctx context.Context, p Principal, id, decision st
 			return err
 		}
 		switch decision {
+		case "disable_auto":
+			if t.Kind != "chat" && t.Kind != "plan" && t.Kind != "planning" {
+				return ErrInvalid
+			}
+			t.AutoApprovalDisabled = true
+		case "continue":
+			if t.Status != "paused" || len(t.Checkpoint) == 0 {
+				return ErrInvalid
+			}
+			var busy int64
+			if err := tx.Model(&storage.AITask{}).Where("conversation_id = ? AND kind IN ? AND status IN ?", t.ConversationID, []string{"chat", "planning", "plan"}, []string{"queued", "running"}).Count(&busy).Error; err != nil {
+				return err
+			}
+			if busy != 0 {
+				return problem(409, "AI_BUSY", "此对话正在处理其他任务")
+			}
+			t.Status, t.AvailableAt = "queued", now()
+			t.Error = ""
 		case "confirm":
+			if t.Kind == "handoff" {
+				return ErrInvalid
+			}
+			if t.Kind == "video" {
+				return problem(410, "AI_CAPABILITY_RETIRED", "视频生成已停用")
+			}
 			if t.Status != "awaiting_confirmation" {
 				return problem(409, "AI_TASK_STATE", "任务状态已变化，请刷新")
 			}
@@ -453,6 +528,10 @@ func (s *Service) DecideAITask(ctx context.Context, p Principal, id, decision st
 				return problem(409, "AI_PREVIEW_EXPIRED", "变更预览已过期，请重新提出请求")
 			}
 			if t.Kind == "plan" {
+				var turn aiTurn
+				if ai.Decode(t.Input, &turn) != nil || turn.Plan == nil || s.aiValidatePlan(*turn.Plan) != nil {
+					return problem(409, "AI_PLAN_INVALID", "计划包含已失效的步骤，请重新制定计划")
+				}
 				var active int64
 				if err := tx.Model(&storage.AITask{}).Where("conversation_id = ? AND kind IN ? AND status IN ?", t.ConversationID, []string{"chat", "plan", "planning"}, []string{"queued", "running"}).Count(&active).Error; err != nil {
 					return err
@@ -463,6 +542,12 @@ func (s *Service) DecideAITask(ctx context.Context, p Principal, id, decision st
 			}
 			t.Status = "queued"
 			t.AvailableAt = now()
+		case "form_done":
+			if t.Kind != "handoff" || t.Status != "awaiting_confirmation" || time.Since(t.CreatedAt) > 24*time.Hour {
+				return problem(409, "AI_TASK_STATE", "此步骤已失效，请刷新")
+			}
+			t.Status = "completed"
+			t.Result = marshal(map[string]string{"receipt": "管理员已报告完成页面操作，请查询业务状态核对结果"})
 		case "cancel":
 			if t.Status != "awaiting_confirmation" && t.Status != "queued" {
 				return problem(409, "AI_TASK_STATE", "该任务已经开始或结束，不能取消")
@@ -483,6 +568,31 @@ func (s *Service) DecideAITask(ctx context.Context, p Principal, id, decision st
 			return ErrInvalid
 		}
 		t.UpdatedAt = now()
+		if decision == "disable_auto" || ((decision == "stop" || decision == "cancel") && (t.Kind == "chat" || t.Kind == "planning" || t.Kind == "plan")) {
+			t.AutoApprovalDisabled = true
+			parents := []string{id}
+			if t.Kind == "planning" {
+				var children []string
+				plans := tx.Model(&storage.AITask{}).Where("parent_task_id = ? AND kind = 'plan'", id)
+				if err := plans.Pluck("id", &children).Error; err != nil {
+					return err
+				}
+				if len(children) > 0 {
+					if err := plans.Update("auto_approval_disabled", true).Error; err != nil {
+						return err
+					}
+					parents = append(parents, children...)
+				}
+			}
+			if err := tx.Model(&storage.AITask{}).Where("parent_task_id IN ? AND auto_approved = true AND status = 'queued'", parents).Updates(map[string]any{"status": "awaiting_confirmation", "auto_approved": false}).Error; err != nil {
+				return err
+			}
+		}
+		if t.ParentTaskID != "" && (t.Status == "cancelled" || decision == "form_done") {
+			if err := tx.Model(&storage.AITask{}).Where("id = ? AND status = 'queued'", t.ParentTaskID).Update("available_at", now()).Error; err != nil {
+				return err
+			}
+		}
 		if err := tx.Save(&t).Error; err != nil {
 			return err
 		}

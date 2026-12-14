@@ -27,7 +27,7 @@ type AIPlan struct {
 var errAIStopped = errors.New("任务已停止；已完成的结果和待确认事项已保留")
 
 func (s *Service) aiValidatePlan(plan AIPlan) error {
-	if strings.TrimSpace(plan.Title) == "" || utf8.RuneCountInString(plan.Title) > 120 || strings.TrimSpace(plan.Goal) == "" || len(plan.Goal) > 16000 || len(plan.Steps) < 1 || len(plan.Steps) > 12 {
+	if strings.TrimSpace(plan.Title) == "" || utf8.RuneCountInString(plan.Title) > 120 || strings.TrimSpace(plan.Goal) == "" || len(plan.Goal) > 16000 || len(plan.Steps) < 1 || len(plan.Steps) > 64 {
 		return ErrInvalid
 	}
 	available := map[string]bool{}
@@ -61,22 +61,31 @@ func (s *Service) aiProposePlan(ctx context.Context, p Principal, parent storage
 	}
 	input.Content = plan.Goal
 	input.Plan = &plan
+	input.GrantStarted = parent.CreatedAt.Unix()
 	id, err := newID()
 	if err != nil {
 		return nil, err
 	}
-	task := storage.AITask{ID: id, OwnerID: p.User.ID, ConversationID: parent.ConversationID, ProviderID: parent.ProviderID, Model: parent.Model, RequestKey: id, Kind: "plan", Title: plan.Title, Input: marshal(input), Result: marshal(map[string]any{}), Status: "awaiting_confirmation", AvailableAt: now(), CreatedAt: now(), UpdatedAt: now()}
+	task := storage.AITask{ID: id, ParentTaskID: parent.ID, OwnerID: p.User.ID, ConversationID: parent.ConversationID, ProviderID: parent.ProviderID, Model: parent.Model, RequestKey: id, Kind: "plan", Title: plan.Title, Input: marshal(input), Result: marshal(map[string]any{}), Status: "awaiting_confirmation", AvailableAt: now(), CreatedAt: now(), UpdatedAt: now()}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var c storage.AIConversation
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&c, "id = ? AND owner_id = ? AND archived = ?", parent.ConversationID, p.User.ID, false).Error; err != nil {
 			return err
 		}
+		var current storage.AITask
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id = ? AND owner_id = ?", parent.ID, p.User.ID).Error; err != nil {
+			return err
+		}
+		if current.CancelRequested || current.RunID != parent.RunID || current.Status != "running" {
+			return errAIStopped
+		}
+		task.AutoApprovalDisabled = current.AutoApprovalDisabled
 		if err := tx.Create(&task).Error; err != nil {
 			return err
 		}
 		return audit(tx, p.User.ID, "ai.plan.proposed", "ai_task", id, plan.Title)
 	})
-	return map[string]any{"task_id": id, "status": "awaiting_confirmation", "plan": plan, "message": "请先审阅并确认计划；系统变更和媒体生成仍会分别请求确认。"}, databaseError(err)
+	return map[string]any{"task_id": id, "status": "awaiting_confirmation", "plan": plan, "message": "请审阅并确认计划。执行时遵循本次请求的审批范围。"}, databaseError(err)
 }
 func (s *Service) aiToolsForTask(task storage.AITask) []ai.Tool {
 	tools := s.aiTools(task.ReadOnly)
@@ -242,12 +251,12 @@ type aiSteering struct {
 	Content string `json:"content"`
 }
 
-func (s *Service) aiTaskControl(ctx context.Context, id string) (storage.AITask, []aiSteering, error) {
+func (s *Service) aiTaskControl(ctx context.Context, id, runID string) (storage.AITask, []aiSteering, error) {
 	var task storage.AITask
-	if err := s.db.WithContext(ctx).First(&task, "id = ?", id).Error; err != nil {
+	if err := s.db.WithContext(ctx).Select("id,status,cancel_requested,run_id,steering").First(&task, "id = ?", id).Error; err != nil {
 		return task, nil, ErrStorage
 	}
-	if task.CancelRequested || task.Status == "cancelled" {
+	if task.CancelRequested || task.Status != "running" || task.RunID != runID {
 		return task, nil, errAIStopped
 	}
 	var notes []aiSteering

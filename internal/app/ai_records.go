@@ -26,12 +26,14 @@ type AIOperationView struct {
 }
 
 var aiRecordLabels = map[string]string{
+	"ai.form.requested": "请求在后台完成操作", "ai.task.form_done": "管理员已反馈页面操作完成", "ai.tool.open_admin_form": "打开后台操作页面",
+	"ai.task.auto_confirm": "按本次授权自动审批", "ai.task.disable_auto": "关闭本次自动审批", "ai.task.continue": "继续已保存的任务", "ai.tool.export_csv": "导出 CSV 文件",
 	"ai.models.refreshed": "刷新模型列表", "ai.plan.proposed": "生成任务计划", "ai.tool.propose_plan": "规划执行步骤", "ai.chat.steered": "补充任务要求", "ai.task.stop": "请求停止任务", "ai.task.cancelled": "任务已停止", "ai.conversation.rename": "重命名会话", "ai.conversation.archive": "归档会话", "ai.mcp.created": "创建 MCP 连接", "ai.mcp.revoked": "撤销 MCP 连接", "ai.tool.mcp_get_task": "MCP 查询任务",
 	"ai.provider.saved": "保存模型配置", "ai.schedule.saved": "保存定时任务", "ai.change.proposed": "提出系统变更", "ai.media.proposed": "提出媒体生成任务", "ai.chat.queued": "发送 AI 消息",
 	"ai.task.confirm": "确认执行任务", "ai.task.cancel": "取消任务", "ai.task.completed": "任务执行完成", "ai.task.failed": "任务执行失败",
 	"ai.task.interrupted": "任务中断待核对", "ai.task.resumed": "恢复视频任务查询",
 	"ai.tool.query_system": "查询系统数据", "ai.tool.management_help": "读取管理操作说明", "ai.tool.propose_change": "准备系统变更",
-	"ai.tool.generate_excel": "生成 Excel", "ai.tool.generate_word": "生成 Word", "ai.tool.generate_presentation": "生成 PowerPoint", "ai.tool.generate_image": "准备图片生成", "ai.tool.generate_video": "准备视频生成",
+	"ai.tool.generate_sales_report": "导出账本销售报表", "ai.tool.generate_excel": "生成 Excel", "ai.tool.generate_word": "生成 Word", "ai.tool.generate_presentation": "生成 PowerPoint", "ai.tool.generate_image": "准备图片生成", "ai.tool.generate_video": "准备视频生成",
 }
 
 func (s *Service) aiRecordTool(ctx context.Context, actor, taskID, tool string, failed bool, summary string) error {
@@ -71,13 +73,13 @@ func (s *Service) AIOperations(ctx context.Context, p Principal, in AIOperationQ
 	case "tools":
 		q = q.Where("a.action LIKE ?", "ai.tool.%")
 	case "tasks":
-		q = q.Where("a.action LIKE ? OR a.action IN ?", "ai.task.%", []string{"ai.change.proposed", "ai.media.proposed", "ai.plan.proposed", "ai.chat.queued", "ai.chat.steered"})
+		q = q.Where("a.action LIKE ? OR a.action IN ?", "ai.task.%", []string{"ai.change.proposed", "ai.media.proposed", "ai.plan.proposed", "ai.form.requested", "ai.chat.queued", "ai.chat.steered"})
 	case "settings":
 		q = q.Where("a.action IN ?", []string{"ai.provider.saved", "ai.models.refreshed", "ai.schedule.saved", "ai.mcp.created", "ai.mcp.revoked"})
 	default:
 		return nil, ErrInvalid
 	}
-	statusSQL := "CASE WHEN a.action = 'ai.task.failed' THEN 'failed' WHEN a.action = 'ai.task.interrupted' THEN 'unknown' WHEN a.action = 'ai.task.resumed' THEN 'submitted' WHEN a.action IN ('ai.task.cancel','ai.task.cancelled') THEN 'cancelled' WHEN a.action IN ('ai.change.proposed','ai.media.proposed','ai.plan.proposed') THEN 'awaiting_confirmation' WHEN a.action IN ('ai.task.confirm','ai.chat.queued','ai.task.stop','ai.chat.steered') THEN 'queued' ELSE COALESCE(JSON_UNQUOTE(JSON_EXTRACT(a.safe_metadata, '$.status')), 'completed') END"
+	statusSQL := "CASE WHEN a.action = 'ai.task.failed' THEN 'failed' WHEN a.action = 'ai.task.interrupted' THEN 'unknown' WHEN a.action = 'ai.task.resumed' THEN 'submitted' WHEN a.action IN ('ai.task.cancel','ai.task.cancelled') THEN 'cancelled' WHEN a.action IN ('ai.change.proposed','ai.media.proposed','ai.plan.proposed','ai.form.requested') THEN 'awaiting_confirmation' WHEN a.action IN ('ai.task.confirm','ai.task.auto_confirm','ai.task.continue','ai.chat.queued','ai.task.stop','ai.chat.steered') THEN 'queued' ELSE COALESCE(JSON_UNQUOTE(JSON_EXTRACT(a.safe_metadata, '$.status')), 'completed') END"
 	if in.Status != "" {
 		switch in.Status {
 		case "completed", "failed", "cancelled", "awaiting_confirmation", "queued", "unknown", "submitted":

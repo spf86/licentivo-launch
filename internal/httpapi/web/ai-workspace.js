@@ -2,9 +2,9 @@ import {operationID} from './operation-id.js';
 import {renderPolicyBody} from './policy-content.js';
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const date=value=>value?new Date(value).toLocaleString(): '—';
-const statusNames={awaiting_confirmation:'待确认',queued:'排队中',running:'执行中',submitted:'视频生成中',completed:'已完成',failed:'失败',cancelled:'已取消',unknown:'结果待核对'};
-const kindNames={chat:'AI 对话',planning:'任务规划',plan:'计划执行',mcp:'MCP 调用',operation:'系统变更',image:'图片生成',video:'视频生成'};
-const active=t=>['queued','running','submitted'].includes(t.status);
+const statusNames={awaiting_confirmation:'待确认',queued:'排队中',running:'执行中',submitted:'已提交',completed:'已完成',failed:'失败',cancelled:'已取消',unknown:'结果待核对',expired:'审批已过期',paused:'可继续'};
+const kindNames={handoff:'后台操作',chat:'AI 对话',planning:'任务规划',plan:'计划执行',mcp:'MCP 调用',operation:'系统变更',image:'图片生成',video:'历史视频'};
+const active=t=>['queued','running'].includes(t.status);
 const status=t=>`<span class="ai-status ai-status-${esc(t.status)}">${esc(statusNames[t.status]||t.status)}</span>`;
 const selectOptions=(items,value,label)=>items.map(item=>`<option value="${esc(item.id)}" ${item.id===value?'selected':''}>${esc(label(item))}</option>`).join('');
 const pretty=value=>{try{return JSON.stringify(typeof value==='string'?JSON.parse(value):value,null,2)}catch{return String(value??'')}};
@@ -18,24 +18,69 @@ export const aiPresets=[
  {id:'kimi',name:'Kimi / Moonshot',protocol:'openai',capability:'chat',url:'https://api.moonshot.cn/v1'},
  {id:'openai-image',name:'OpenAI 生图',protocol:'openai',capability:'image',url:'https://api.openai.com/v1'},
  {id:'wan-image',name:'百炼 Qwen-Image',protocol:'dashscope',capability:'image',url:'https://dashscope.aliyuncs.com/api/v1'},
- {id:'wan-video',name:'通义万相视频',protocol:'dashscope',capability:'video',url:'https://dashscope.aliyuncs.com/api/v1'},
  {id:'custom',name:'自定义兼容服务',protocol:'openai',capability:'chat',url:''},
 ];
 export function groupAIProviders(providers,capability){
  return providers.filter(p=>p.enabled&&p.capability===capability).map(p=>({...p,models:p.models?.length?p.models:[{id:p.model,name:p.model}]}));
 }
 export function uploadCard(a){if(!/^\/api\/v1\/admin\/ai\/uploads\/[a-f0-9-]{36}$/.test(a.url||''))return '';return `<a class="ai-upload-chip" href="${esc(a.url)}" download data-user-content>${aiIcon('comment-discussion')}${esc(a.filename)}<small>${Math.ceil(a.size/1024)} KB</small></a>`}
+export function messageUploadCard(file){
+ if(!file.url)return `<span class="ai-upload-chip" data-user-content>${esc(file.filename)}<small>已过期</small></span>`;
+ const chip=uploadCard(file);
+ if(!chip||!file.id||file.url!=='/api/v1/admin/ai/uploads/'+file.id)return '';
+ return `<span class="ai-upload-draft">${chip}<button type="button" class="text-link" data-ai-reuse-upload="${esc(file.id)}" aria-label="继续使用附件：${esc(file.filename)}">继续使用</button></span>`;
+}
 export function artifactCard(a){
  // Only first-party, authenticated artifact paths are allowed in media/links.
  if(!/^\/api\/v1\/admin\/ai\/artifacts\/[a-f0-9-]{36}$/.test(a.url||''))return '';
  const preview=['image/png','image/jpeg','image/webp'].includes(a.mime)?`<img src="${esc(a.url)}?preview=1" alt="${esc(a.filename)}" loading="lazy">`:a.mime==='video/mp4'?`<video src="${esc(a.url)}?preview=1" controls preload="metadata" aria-label="${esc(a.filename)}"></video>`:'';
  return `<article class="ai-artifact">${preview}<div><span class="ai-file-symbol" aria-hidden="true">↧</span><span><strong data-user-content>${esc(a.filename)}</strong><small>${Math.ceil(a.size/1024).toLocaleString()} KB · ${esc(a.filename.split('.').pop().toUpperCase())}</small></span><a class="button secondary small" href="${esc(a.url)}" download>下载</a></div></article>`;
 }
+function formStepLink(t){
+ const route=t.input?.route;
+ if(t.kind!=='handoff'||!/^\/#\/admin\/[a-z-]+(?:\/[a-z-]+)?$/.test(route||''))return '';
+ return `<a class="button secondary small" href="${esc(route)}" target="_blank" rel="noopener">打开后台页面 ↗</a>`;
+}
 function taskCard(t){
  const pending=t.status==='awaiting_confirmation';
- return `<article class="ai-task-card"><header><strong>${esc(t.title)}</strong>${status(t)}</header>${t.input?.summary?`<p data-user-content>${esc(t.input.summary)}</p>`:''}${['image','video'].includes(t.kind)?`<p data-user-content>${esc(t.input?.prompt)}</p><small data-user-content>${esc(t.input?.model)} · ${t.kind==='video'?(t.input?.seconds||5)+' 秒':(t.input?.size||'1024x1024')}</small>`:''}${planMarkup(t)}${t.error?`<p class="form-error" role="alert">${esc(t.error)}</p>`:''}<div class="actions"><button type="button" class="small secondary" data-ai-detail="${esc(t.id)}">${pending?'核对并确认':'查看详情'}</button>${pending?`<button type="button" class="small text-link" data-ai-decision="cancel" data-id="${esc(t.id)}">取消</button>`:t.status==='queued'?`<button type="button" class="small text-link" data-ai-decision="cancel" data-id="${esc(t.id)}">取消排队</button>`:''}</div></article>`;
+ const continuation=t.status==='paused'?`<p>${esc(t.result?.phase||'进度已保存')}</p><button type="button" data-ai-decision="continue" data-id="${esc(t.id)}">从已保存步骤继续</button>`:'';
+ const approval=t.input?.auto_approve?.length&&!t.auto_approval_disabled&&(active(t)||['paused','awaiting_confirmation'].includes(t.status))?`<button type="button" class="text-link" data-ai-decision="disable_auto" data-id="${esc(t.id)}">关闭本次自动审批</button>`:'';
+ const phase=t.result?.phase==='approval'?'等待子任务处理，结束后自动继续':t.result?.phase==='continuing'?'已保存进度，正在继续':'';
+ return `<article class="ai-task-card" data-status="${esc(t.status)}" data-ai-task-card="${esc(t.id)}"><header><strong>${esc(t.title)}</strong>${status(t)}</header>${t.auto_approved?'<small class="ai-auto-receipt">已按本次授权自动审批</small>':''}${formStepLink(t)}${phase?`<small>${phase}</small>`:''}${continuation}${approval}${t.input?.summary?`<p data-user-content>${esc(t.input.summary)}</p>`:''}${t.kind==='image'?`<p data-user-content>${esc(t.input?.prompt)}</p><small data-user-content>${esc(t.input?.model)} · ${t.input?.size||'1024x1024'}</small>`:''}${planMarkup(t)}${t.error?`<p class="form-error" role="alert">${esc(t.error)}</p>`:''}<div class="actions"><button type="button" class="small secondary" data-ai-detail="${esc(t.id)}">${pending?(t.kind==='handoff'?'返回并反馈结果':'核对并确认'):'查看详情'}</button>${pending?`<button type="button" class="small text-link" data-ai-decision="cancel" data-id="${esc(t.id)}">取消</button>`:t.status==='queued'?`<button type="button" class="small text-link" data-ai-decision="cancel" data-id="${esc(t.id)}">取消排队</button>`:''}</div></article>`;
 }
-const planMarkup=t=>t.input?.plan?`<section class="ai-plan-outline"><h3>${esc(t.input.plan.title)}</h3><p data-user-content>${esc(t.input.plan.goal)}</p><ol>${t.input.plan.steps.map(s=>`<li data-user-content>${esc(s.title)}</li>`).join('')}</ol><p class="hint">确认后按计划执行，系统变更和媒体创作仍分别确认。</p></section>`:'';
+// Use the tool receipt as the anchor. An update changes the card in place even
+// when a follow-up message has the same timestamp.
+export function aiTimeline({messages=[],tasks=[],artifacts=[]}){
+ const after=new Map(),remaining=[];
+ const anchorByReceipt=new Map(),first=new Map(),last=new Map();
+ for(const m of messages){
+  if(!first.has(m.task_id))first.set(m.task_id,m.id);
+  last.set(m.task_id,m.id);
+  if(m.role!=='tool')continue;
+  const separator=m.content.indexOf('\n');
+  if(separator<0)continue;
+  const name=m.content.slice(0,separator);
+  const field=['open_admin_form','propose_plan','propose_change'].includes(name)?'task_id':['generate_image','generate_excel','generate_word','generate_presentation','generate_sales_report','export_csv'].includes(name)?'id':'';
+  if(!field)continue;
+  try{
+   const receipt=JSON.parse(m.content.slice(separator+1));
+   if(typeof receipt?.[field]==='string')anchorByReceipt.set(receipt[field],m.id);
+  }catch{/* Older releases may have stored a shortened trace. */}
+ }
+ function attach(kind,value,anchor){
+  const entry={kind,value};
+  if(!anchor){remaining.push(entry);return}
+  if(!after.has(anchor))after.set(anchor,[]);
+  after.get(anchor).push(entry);
+ }
+ for(const t of [...tasks].reverse()){
+  if(['chat','planning'].includes(t.kind)&&!active(t)&&t.status!=='paused')continue;
+  attach('task',t,anchorByReceipt.get(t.id)||first.get(t.parent_task_id)||first.get(t.id));
+ }
+ for(const a of artifacts)attach('artifact',a,anchorByReceipt.get(a.id)||last.get(a.task_id));
+ return messages.flatMap(m=>[{kind:'message',value:m},...(after.get(m.id)||[])]).concat(remaining);
+}
+const planMarkup=t=>t.input?.plan?`<section class="ai-plan-outline"><h3>${esc(t.input.plan.title)}</h3><p data-user-content>${esc(t.input.plan.goal)}</p><ol>${t.input.plan.steps.map(s=>`<li data-user-content>${esc(s.title)}</li>`).join('')}</ol><p class="hint">确认后按计划执行。本次授权范围以外的操作会单独请求确认。</p></section>`:'';
 const errorMarkup='<p class="form-error" data-ai-error role="alert" tabindex="-1"></p>';
 
 export async function mountAI(root,{api,uploadAPI,tab='ai-assistant',conversationID='',toast=()=>{}}){
@@ -52,10 +97,10 @@ export async function mountAI(root,{api,uploadAPI,tab='ai-assistant',conversatio
   let t=rows.find(item=>item.id===id);if(!t)return;
   const current=await api('/admin/ai/tasks/'+encodeURIComponent(id));if(disposed)return;t=current.task;const files=current.artifacts;
   const dialog=root.querySelector('[data-ai-dialog]');if(!dialog)return;
-  dialog.innerHTML=`<header><div><h2 id="ai-detail-title">${esc(t.title)}</h2>${status(t)}</div><button type="button" class="text-link" data-ai-close>关闭</button></header><p>${esc(kindNames[t.kind])} · ${date(t.created_at)}</p>${t.input?.summary?`<p data-user-content>${esc(t.input.summary)}</p>`:''}${t.error?`<p class="notice warning" role="alert">${esc(t.error)}</p>`:''}${planMarkup(t)}${t.kind==='operation'?`<div class="ai-change-grid"><section><h3>当前数据快照</h3><pre data-user-content>${esc(pretty(t.input?.before))}</pre></section><section><h3>拟执行：${esc(t.action)}</h3><pre data-user-content>${esc(pretty(t.input?.arguments))}</pre></section></div><p class="hint">执行前会重新检查数据；已变化的预览会被拒绝。未修改的字段请与当前数据核对。</p>`:`<details ${['image','video'].includes(t.kind)?'open':''}><summary>任务内容</summary><pre data-user-content>${esc(pretty(t.input))}</pre></details>`}${files.map(artifactCard).join('')}${t.status==='completed'?`<details><summary>执行结果</summary><pre data-user-content>${esc(pretty(t.result))}</pre></details>`:''}<footer class="actions">${t.status==='awaiting_confirmation'?`<button type="button" data-ai-decision="confirm" data-id="${esc(t.id)}">确认执行</button><button type="button" class="secondary" data-ai-decision="cancel" data-id="${esc(t.id)}">取消任务</button>`:''}<button type="button" class="secondary" data-ai-close>关闭</button></footer>`;
+  dialog.innerHTML=`<header><div><h2 id="ai-detail-title">${esc(t.title)}</h2>${status(t)}</div><button type="button" class="text-link" data-ai-close>关闭</button></header><p>${esc(kindNames[t.kind])} · ${date(t.created_at)}</p>${t.input?.summary?`<p data-user-content>${esc(t.input.summary)}</p>`:''}${t.error?`<p class="notice warning" role="alert">${esc(t.error)}</p>`:''}${t.remote_id?`<p>原服务商任务编号 <code data-user-content>${esc(t.remote_id)}</code></p>`:''}${planMarkup(t)}${t.kind==='operation'?`<div class="ai-change-grid"><section><h3>当前数据快照</h3><pre data-user-content>${esc(pretty(t.input?.before))}</pre></section><section><h3>拟执行：${esc(t.action)}</h3><pre data-user-content>${esc(pretty(t.input?.arguments))}</pre></section></div><p class="hint">执行前会重新检查数据；已变化的预览会被拒绝。未修改的字段请与当前数据核对。</p>`:`<details ${t.kind==='image'?'open':''}><summary>任务内容</summary><pre data-user-content>${esc(pretty(t.input))}</pre></details>`}${files.map(artifactCard).join('')}${t.status==='completed'?`<details><summary>执行结果</summary><pre data-user-content>${esc(pretty(t.result))}</pre></details>`:''}<footer class="actions">${t.status==='paused'?`<button type="button" data-ai-decision="continue" data-id="${esc(t.id)}">从已保存步骤继续</button>`:''}${formStepLink(t)}${t.status==='awaiting_confirmation'?`<button type="button" data-ai-decision="${t.kind==='handoff'?'form_done':'confirm'}" data-id="${esc(t.id)}">${t.kind==='handoff'?'我已在后台完成，继续任务':'确认执行'}</button><button type="button" class="secondary" data-ai-decision="cancel" data-id="${esc(t.id)}">取消任务</button>`:''}<button type="button" class="secondary" data-ai-close>关闭</button></footer>`;
   if(!dialog.open)dialog.showModal();
  };
- const decide=async(id,decision)=>{await api('/admin/ai/tasks/'+encodeURIComponent(id)+'/decision','POST',{decision});root.querySelector('[data-ai-dialog]')?.close();toast(decision==='confirm'?'任务已确认并加入执行队列':'任务已取消');await reload()};
+ const decide=async(id,decision)=>{await api('/admin/ai/tasks/'+encodeURIComponent(id)+'/decision','POST',{decision});root.querySelector('[data-ai-dialog]')?.close();toast(({form_done:'已反馈页面操作完成，任务将继续',confirm:'任务已加入执行队列',continue:'任务将从已保存步骤继续',disable_auto:'已关闭本次自动审批'})[decision]||'任务已取消');await reload()};
  root.addEventListener('click',event=>{
   const b=event.target.closest('button');if(!b)return;
   if(b.hasAttribute('data-ai-close')){root.querySelector('[data-ai-dialog]').close();return}
@@ -75,35 +120,73 @@ export async function mountAI(root,{api,uploadAPI,tab='ai-assistant',conversatio
  async function chat(){
   [providers,conversations]=await Promise.all([api('/admin/ai/providers'),api('/admin/ai/conversations')]);if(disposed)return;
   const chats=providers.filter(p=>p.enabled&&p.capability==='chat');
+  const imageService=providers.find(p=>p.enabled&&p.capability==='image'),initialService=chats[0]||imageService;
   root.classList.add('ai-workspace');
   root.innerHTML=heading('AI 助手','查询经营数据、管理店铺、生成文件与创作素材',`<a class="button secondary" href="#/admin/ai-tasks">任务中心</a><a class="button secondary" href="#/admin/ai-models">模型配置</a>`)+
-  `<div class="ai-chat-layout"><aside class="ai-history" aria-label="AI 会话"><button type="button" data-ai-new ${chats.length?'':'disabled'}>${aiIcon('plus')}新建对话</button><label class="ai-search">${aiIcon('search')}<span class="sr-only">搜索会话</span><input type="search" placeholder="搜索会话" data-ai-search></label><p class="hint">最近会话</p><nav>${conversations.map(c=>`<div class="ai-history-row" data-ai-history-title="${esc(c.title)}"><a href="#/admin/ai-assistant/${esc(c.id)}" ${c.id===conversationID?'aria-current="page"':''}>${aiIcon('comment-discussion')}<span data-user-content>${esc(c.title)}</span></a><button type="button" class="ai-history-menu" data-ai-conversation-menu="${esc(c.id)}" aria-label="管理会话：${esc(c.title)}">•••</button></div>`).join('')||'<p class="hint ai-history-empty">还没有会话</p>'}</nav><p class="ai-history-privacy">${aiIcon('shield-check')}会话仅当前账号可见</p></aside>
+  `<div class="ai-chat-layout"><aside class="ai-history" aria-label="AI 会话"><button type="button" data-ai-new ${initialService?'':'disabled'}>${aiIcon('plus')}新建对话</button><label class="ai-search">${aiIcon('search')}<span class="sr-only">搜索会话</span><input type="search" placeholder="搜索会话" data-ai-search></label><p class="hint">最近会话</p><nav>${conversations.map(c=>`<div class="ai-history-row" data-ai-history-title="${esc(c.title)}"><a href="#/admin/ai-assistant/${esc(c.id)}" ${c.id===conversationID?'aria-current="page"':''}>${aiIcon('comment-discussion')}<span data-user-content>${esc(c.title)}</span></a><button type="button" class="ai-history-menu" data-ai-conversation-menu="${esc(c.id)}" aria-label="管理会话：${esc(c.title)}">•••</button></div>`).join('')||'<p class="hint ai-history-empty">还没有会话</p>'}</nav><p class="ai-history-privacy">${aiIcon('shield-check')}会话仅当前账号可见</p></aside>
   <section class="ai-conversation" aria-label="AI 聊天"><header class="ai-conversation-heading"><span class="ai-avatar">${aiIcon('hubot')}</span><strong>Launch AI 助手</strong><small>按管理员权限操作</small><span class="ai-live-state" data-ai-state>准备就绪</span></header><div class="ai-messages" data-ai-messages aria-live="polite" aria-relevant="additions"></div>
-  <form class="ai-composer" data-ai-chat><div class="ai-upload-list" data-ai-uploads></div><label class="sr-only" for="ai-prompt">发送给 AI 的消息</label><textarea id="ai-prompt" name="prompt" rows="3" maxlength="16000" placeholder="输入消息，或上传资料开始分析…"></textarea>${errorMarkup}<div class="ai-composer-tools"><button type="button" class="secondary ai-attach-button" data-ai-attach aria-label="上传附件" title="上传 PDF、Office、CSV、文本或图片；最多4个，每个8MB">${aiIcon('plus')}</button><input type="file" name="attachment" multiple hidden accept=".pdf,.docx,.xlsx,.pptx,.csv,.txt,.md,.json,.log,.xml,.yaml,.yml,.png,.jpg,.jpeg,.webp"><label class="ai-mode-select"><span class="sr-only">生成方式</span><select name="mode" aria-label="生成方式"><option value="chat">对话</option><option value="excel">Excel</option><option value="word">Word</option><option value="presentation">PPT</option><option value="image" ${providers.some(p=>p.enabled&&p.capability==='image')?'':'disabled'}>生成图片</option><option value="video" ${providers.some(p=>p.enabled&&p.capability==='video')?'':'disabled'}>生成视频</option></select></label><label class="ai-service-select"><span class="sr-only">选择 AI 服务</span><select name="service" aria-label="选择 AI 服务"></select></label><label class="ai-provider-select"><span class="sr-only">选择模型</span><select name="provider" aria-label="选择模型"></select></label><button type="button" class="secondary" data-ai-plan aria-pressed="false">规划任务</button><button type="button" class="secondary" data-ai-stop hidden>停止</button><button type="submit" data-ai-send title="Enter 发送，Shift + Enter 换行" ${chats.length?'':'disabled'}>${aiIcon('arrow-right')}发送</button></div><div class="ai-media-fields" data-ai-media-fields hidden><label>文件名<input name="filename" maxlength="100" value="创作素材"></label><label data-ai-duration hidden>视频时长（秒）<select name="seconds"><option value="5">5 秒</option><option value="10">10 秒</option><option value="15">15 秒</option></select></label></div></form></section></div>${dialogMarkup()}<dialog class="ai-conversation-dialog" data-ai-history-dialog><form data-ai-rename><header><h2>管理会话</h2><button type="button" class="text-link" data-ai-history-close>关闭</button></header><input name="id" type="hidden"><label>会话名称<input name="title" required maxlength="160"></label><div class="actions"><button type="submit">保存名称</button><button type="button" class="secondary" data-ai-archive>归档会话</button></div><p class="hint">归档后从最近会话中移除，并暂停该会话的定时任务。</p></form></dialog>`;
+  <form class="ai-composer" data-ai-chat><details class="ai-approval-options" data-ai-approval><summary>本次自动审批</summary><fieldset><legend>选择本条请求可自动执行的操作</legend><label><input type="checkbox" value="document_drafts">创建或编辑文档草稿</label><label><input type="checkbox" value="product_drafts">创建产品草稿</label><label><input type="checkbox" value="seo">保存搜索设置（含收录规则）</label></fieldset></details><p class="ai-approval-state" data-ai-approval-state role="status" hidden></p><div class="ai-upload-list" data-ai-uploads></div><label class="sr-only" for="ai-prompt">发送给 AI 的消息</label><textarea id="ai-prompt" name="prompt" rows="3" maxlength="16000" placeholder="输入消息，或上传资料开始分析…"></textarea>${errorMarkup}<div class="ai-composer-tools"><button type="button" class="secondary ai-attach-button" data-ai-attach aria-label="上传附件" title="上传 PDF、Office、CSV、文本或图片；最多4个，每个8MB">${aiIcon('plus')}</button><input type="file" name="attachment" multiple hidden accept=".pdf,.docx,.xlsx,.pptx,.csv,.txt,.md,.json,.log,.xml,.yaml,.yml,.png,.jpg,.jpeg,.webp"><label class="ai-mode-select"><span class="sr-only">生成方式</span><select name="mode" aria-label="生成方式"><option value="chat">对话</option><option value="excel">Excel</option><option value="word">Word</option><option value="presentation">PPT</option><option value="image" ${imageService?'':'disabled'}>生成图片</option></select></label><label class="ai-service-select"><span class="sr-only">选择 AI 服务</span><select name="service" aria-label="选择 AI 服务"></select></label><label class="ai-provider-select"><span class="sr-only">选择模型</span><select name="provider" aria-label="选择模型"></select></label><button type="button" class="secondary" data-ai-plan aria-pressed="false">规划任务</button><button type="button" class="secondary" data-ai-stop hidden>停止</button><button type="submit" data-ai-send title="Enter 发送，Shift + Enter 换行" ${initialService?'':'disabled'}>${aiIcon('arrow-right')}发送</button></div><div class="ai-media-fields" data-ai-media-fields hidden><label>文件名<input name="filename" maxlength="100" value="创作素材"></label><label>图片尺寸<select name="size"><option value="1024x1024">正方形 · 1024 × 1024</option><option value="1536x1024">横图 · 1536 × 1024</option><option value="1024x1536">竖图 · 1024 × 1536</option></select></label></div></form></section></div>${dialogMarkup()}<dialog class="ai-conversation-dialog" data-ai-history-dialog><form data-ai-rename><header><h2>管理会话</h2><button type="button" class="text-link" data-ai-history-close>关闭</button></header><input name="id" type="hidden"><label>会话名称<input name="title" required maxlength="160"></label><div class="actions"><button type="submit">保存名称</button><button type="button" class="secondary" data-ai-archive>归档会话</button></div><p class="hint">归档后从最近会话中移除，并暂停该会话的定时任务。</p></form></dialog>`;
   const form=root.querySelector('[data-ai-chat]'),messages=root.querySelector('[data-ai-messages]');let sending=false,uploading=false,planning=false,lastSignature='',pendingSubmission=null,attachments=[];
+  if(!chats.length&&imageService)form.elements.mode.value='image';
+  const approvalPanel=form.querySelector('[data-ai-approval]');
+  const scopeInputs=[...approvalPanel.querySelectorAll('input')];
+  const approvalState=form.querySelector('[data-ai-approval-state]');
+  const scopeLabels={document_drafts:'文档草稿',product_drafts:'新产品草稿',seo:'搜索设置'};
+  function drawApproval(){
+   const current=workingTask();
+   const hidden=form.elements.mode.value==='image'||Boolean(current);
+   approvalPanel.hidden=hidden;
+   const scopes=current?(current.auto_approval_disabled?[]:(current.input?.auto_approve||[])):(hidden?[]:scopeInputs.filter(i=>i.checked).map(i=>i.value));
+   approvalState.hidden=!scopes.length;
+   approvalState.textContent=(current?'本次请求自动审批 · ':'下一条请求自动审批 · ')+scopes.map(k=>scopeLabels[k]).join('、');
+  }
+  approvalPanel.addEventListener('change',drawApproval);
   const workingTask=()=>detail?.tasks.find(t=>['chat','planning','plan'].includes(t.kind)&&['queued','running'].includes(t.status));
   const submissionKey=payload=>{const signature=JSON.stringify(payload);if(!pendingSubmission||pendingSubmission.signature!==signature)pendingSubmission={signature,key:operationID()};return pendingSubmission.key};
   const updateProviders=(selectedService='')=>{
-   const cap=['image','video'].includes(form.elements.mode.value)?form.elements.mode.value:'chat',old=form.elements.provider.value;
+   const cap=form.elements.mode.value==='image'?'image':'chat',old=form.elements.provider.value;
    const groups=groupAIProviders(providers,cap);
    const group=groups.find(g=>g.id===(selectedService||form.elements.service.value))||groups.find(g=>g.id===detail?.conversation?.provider_id)||groups[0];
    form.elements.service.innerHTML=groups.length?selectOptions(groups,group?.id,g=>g.name):'<option value="">选择 AI 服务</option>';
    const chosen=group?.models.some(m=>m.id===old)?old:group?.models.some(m=>m.id===detail?.conversation?.model)?detail.conversation.model:group?.model;
    form.elements.provider.innerHTML=group?selectOptions(group.models,chosen,p=>p.name||p.id):'<option value="">选择模型</option>';
    form.elements.service.disabled=form.elements.provider.disabled=!group;
-   root.querySelector('[data-ai-media-fields]').hidden=cap==='chat';root.querySelector('[data-ai-duration]').hidden=cap!=='video';
-   const busy=workingTask(),send=form.querySelector('[data-ai-send]');send.disabled=sending||uploading||!form.elements.provider.value||Boolean(busy&&cap!=='chat');send.innerHTML=aiIcon('arrow-right')+(busy?'补充要求':'发送');
-   form.querySelector('[data-ai-stop]').hidden=!busy;form.querySelector('[data-ai-stop]').disabled=Boolean(busy?.cancel_requested);
-   form.querySelector('[data-ai-plan]').disabled=Boolean(busy)||cap!=='chat';form.querySelector('[data-ai-attach]').disabled=uploading||Boolean(busy)||cap!=='chat';
+   root.querySelector('[data-ai-media-fields]').hidden=cap==='chat';
+   const busy=workingTask(),send=form.querySelector('[data-ai-send]');form.elements.prompt.readOnly=sending;send.disabled=sending||uploading||!form.elements.provider.value||Boolean(busy&&form.elements.mode.value!=='chat');send.innerHTML=aiIcon('arrow-right')+(busy?'补充要求':'发送');
+   drawApproval();form.querySelector('[data-ai-stop]').hidden=!busy;form.querySelector('[data-ai-stop]').disabled=Boolean(busy?.cancel_requested);
+   form.querySelector('[data-ai-plan]').disabled=Boolean(busy)||cap!=='chat';form.querySelector('[data-ai-attach]').disabled=sending||uploading||Boolean(busy)||cap!=='chat';
   };
   form.elements.mode.addEventListener('change',()=>updateProviders());form.elements.service.addEventListener('change',()=>updateProviders(form.elements.service.value));
-  root.querySelector('[data-ai-new]').addEventListener('click',e=>run(async()=>{const c=await api('/admin/ai/conversations','POST',{provider_id:chats[0]?.id});navigate(c.id)},e.currentTarget));
+  root.querySelector('[data-ai-new]').addEventListener('click',e=>run(async()=>{const c=await api('/admin/ai/conversations','POST',{provider_id:initialService?.id});navigate(c.id)},e.currentTarget));
   root.querySelector('[data-ai-search]').addEventListener('input',e=>{const query=e.target.value.toLocaleLowerCase();for(const a of root.querySelectorAll('[data-ai-history-title]'))a.hidden=!a.dataset.aiHistoryTitle.toLocaleLowerCase().includes(query)});
   root.addEventListener('click',e=>{const b=e.target.closest('[data-ai-suggestion]');if(b){form.elements.prompt.value=b.dataset.aiSuggestion;form.elements.prompt.focus()}},{signal:events.signal});
   const drawUploads=()=>{root.querySelector('[data-ai-uploads]').innerHTML=attachments.map(a=>`<span class="ai-upload-draft">${uploadCard(a)}<button type="button" class="text-link" data-ai-remove-upload="${esc(a.id)}" aria-label="移除附件：${esc(a.filename)}">×</button></span>`).join('');form.elements.prompt.required=attachments.length===0};drawUploads();
   root.querySelector('[data-ai-attach]').addEventListener('click',()=>form.elements.attachment.click());
   form.elements.attachment.addEventListener('change',()=>run(async()=>{uploading=true;updateProviders();try{const files=[...form.elements.attachment.files];if(files.length+attachments.length>4)throw new Error('每条消息最多上传4个附件');for(const file of files){if(file.size>8*1024*1024)throw new Error('单个附件不能超过8MB');const body=new FormData();body.append('file',file);const uploaded=await uploadAPI('/admin/ai/uploads',body);if(disposed)return;attachments.push(uploaded);drawUploads()}}finally{form.elements.attachment.value='';uploading=false;updateProviders()}}));
-  root.querySelector('[data-ai-uploads]').addEventListener('click',e=>{const b=e.target.closest('[data-ai-remove-upload]');if(b)run(async()=>{await api('/admin/ai/uploads/'+encodeURIComponent(b.dataset.aiRemoveUpload)+'/discard','POST',{});attachments=attachments.filter(a=>a.id!==b.dataset.aiRemoveUpload);drawUploads()},b)});
+  messages.addEventListener('click',e=>{
+   const button=e.target.closest('[data-ai-reuse-upload]');if(!button||sending||uploading)return;
+   const file=detail?.messages.flatMap(m=>m.files||[]).find(f=>f.id===button.dataset.aiReuseUpload&&f.url);
+   if(!file)return;
+   if(form.elements.mode.value==='image'){showError(new Error('请先切换到对话或文档模式再使用附件'));return}
+   if(attachments.some(a=>a.id===file.id)){form.elements.prompt.focus();return}
+   if(attachments.length>=4){showError(new Error('每条消息最多使用4个附件'));return}
+   attachments.push({...file,linked:true});drawUploads();form.elements.prompt.focus();
+  });
+  root.querySelector('[data-ai-uploads]').addEventListener('click',e=>{
+   const button=e.target.closest('[data-ai-remove-upload]');
+   if(!button||sending||uploading)return;
+   run(async()=>{
+    const file=attachments.find(a=>a.id===button.dataset.aiRemoveUpload);if(!file)return;
+    uploading=true;updateProviders();
+    try{
+     if(!file.linked){
+      try{await api('/admin/ai/uploads/'+encodeURIComponent(file.id)+'/discard','POST',{})}
+      catch(error){if(error.status!==404)throw error}
+     }
+     attachments=attachments.filter(a=>a.id!==file.id);drawUploads();
+    }finally{uploading=false;updateProviders()}
+   },button);
+  });
   root.querySelector('[data-ai-plan]').addEventListener('click',e=>{planning=!planning;e.currentTarget.setAttribute('aria-pressed',String(planning));e.currentTarget.classList.toggle('ai-plan-selected',planning);form.elements.prompt.placeholder=planning?'描述目标，先生成计划供你确认…':'输入消息，或上传资料开始分析…';form.elements.prompt.focus()});
   root.querySelector('[data-ai-stop]').addEventListener('click',e=>run(async()=>{const task=workingTask();if(task){await api('/admin/ai/tasks/'+encodeURIComponent(task.id)+'/decision','POST',{decision:'stop'});toast('已请求停止，正在保留已完成的结果');await reload()}},e.currentTarget));
   const historyDialog=root.querySelector('[data-ai-history-dialog]'),rename=root.querySelector('[data-ai-rename]');
@@ -111,45 +194,51 @@ export async function mountAI(root,{api,uploadAPI,tab='ai-assistant',conversatio
   root.querySelector('[data-ai-history-close]').addEventListener('click',()=>historyDialog.close());
   rename.addEventListener('submit',e=>{e.preventDefault();run(async()=>{const id=rename.elements.id.value,title=rename.elements.title.value;await api('/admin/ai/conversations/'+encodeURIComponent(id)+'/command','POST',{action:'rename',title});const c=conversations.find(c=>c.id===id);if(c)c.title=title;const row=root.querySelector(`[data-ai-conversation-menu="${CSS.escape(id)}"]`).closest('[data-ai-history-title]');row.dataset.aiHistoryTitle=title;row.querySelector('[data-user-content]').textContent=title;historyDialog.close();toast('会话名称已保存')},rename.querySelector('[type=submit]'))});
   root.querySelector('[data-ai-archive]').addEventListener('click',e=>run(async()=>{const id=rename.elements.id.value;await api('/admin/ai/conversations/'+encodeURIComponent(id)+'/command','POST',{action:'archive'});historyDialog.close();toast('会话已归档');if(id===conversationID)navigate('');else{root.querySelector(`[data-ai-conversation-menu="${CSS.escape(id)}"]`).closest('[data-ai-history-title]').remove();conversations=conversations.filter(c=>c.id!==id)}},e.currentTarget));
-  const emptyState=()=>`<div class="ai-welcome"><span class="ai-welcome-symbol">${aiIcon('hubot')}</span><h2>有什么可以帮你？</h2><p>查询经营数据、创建产品与文档，或生成文件和创作素材。</p>${!chats.length?'<p class="ai-model-setup">先<a href="#/admin/ai-models">添加模型服务</a>，即可开始对话。</p>':''}<div class="ai-suggestions">${['帮我创建一个新的软件产品','为指定产品创建一份使用文档','汇总近30天的销售情况，生成 Excel 报表','整理产品介绍，生成 Word 或 PPT'].map(text=>`<button type="button" data-ai-suggestion="${esc(text)}">${aiIcon('comment-discussion')}<span>${esc(text)}</span>${aiIcon('arrow-right')}</button>`).join('')}</div></div>`;
+  const emptyState=()=>{
+   const suggestions=chats.length?['帮我创建一个新的软件产品','为指定产品创建一份使用文档','汇总近30天的销售情况，生成 Excel 报表','整理产品介绍，生成 Word 或 PPT']:[];
+   const guidance=chats.length?'查询经营数据、创建产品与文档，或生成文件和创作素材。':imageService?'输入图片描述，选择尺寸后提交生成任务。':'先<a href="#/admin/ai-models">添加模型服务</a>，即可开始使用。';
+   return `<div class="ai-welcome"><span class="ai-welcome-symbol">${aiIcon('hubot')}</span><h2>有什么可以帮你？</h2><p>${guidance}</p><div class="ai-suggestions">${suggestions.map(text=>`<button type="button" data-ai-suggestion="${esc(text)}">${aiIcon('comment-discussion')}<span>${esc(text)}</span>${aiIcon('arrow-right')}</button>`).join('')}</div></div>`;
+  };
   reload=async()=>{
    if(disposed||!root.isConnected||loading)return;loading=true;
    try{
     if(conversationID){detail=await api('/admin/ai/conversations/'+encodeURIComponent(conversationID));if(disposed)return;rows=detail.tasks;
      const signature=JSON.stringify(detail);if(signature!==lastSignature){
       const bottom=messages.scrollHeight-messages.scrollTop-messages.clientHeight<100;
-      messages.innerHTML=detail.messages.length?detail.messages.map(m=>{
-       const files=detail.artifacts.filter(a=>a.task_id===m.task_id);const related=detail.tasks.filter(t=>t.id===m.task_id&&t.kind!=='chat');
-       if(m.role==='tool')return `<details class="ai-tool-trace"><summary>查看工具执行记录</summary><pre data-user-content>${esc(m.content)}</pre></details>`;
-       return `<article class="ai-message ai-message-${esc(m.role)}"><div class="ai-message-author">${m.role==='user'?'你':m.role==='error'?'任务提示':'Launch AI'}</div><div class="ai-message-text" data-user-content>${m.role==='assistant'?renderPolicyBody(m.content):esc(m.content)}</div><div class="ai-upload-list">${(m.files||[]).map(uploadCard).join('')}</div>${m.role!=='user'?files.map(artifactCard).join(''):''}${related.map(taskCard).join('')}</article>`;
+      const openTraces=new Set([...messages.querySelectorAll('[data-trace][open]')].map(el=>el.dataset.trace));
+      const timeline=aiTimeline(detail);
+      messages.innerHTML=timeline.length?timeline.map(({kind,value:m})=>{
+       if(kind==='task')return taskCard(m);
+       if(kind==='artifact')return artifactCard(m);
+       if(m.role==='tool')return `<details class="ai-tool-trace" data-trace="${esc(m.id)}" ${openTraces.has(m.id)?'open':''}><summary>工具记录 · ${esc(m.content.split('\n')[0])}</summary><pre data-user-content>${esc(m.content)}</pre></details>`;
+       return `<article class="ai-message ai-message-${esc(m.role)}"><div class="ai-message-author">${m.role==='user'?'你':m.role==='error'?'任务提示':'Launch AI'}</div><div class="ai-message-text" data-user-content>${m.role==='assistant'?renderPolicyBody(m.content):esc(m.content)}</div><div class="ai-upload-list">${(m.files||[]).map(messageUploadCard).join('')}</div></article>`;
       }).join(''):emptyState();
-      const pending=detail.tasks.filter(t=>t.status==='awaiting_confirmation'||active(t));messages.insertAdjacentHTML('beforeend',pending.map(taskCard).join(''));
       if(bottom||!lastSignature)messages.scrollTop=messages.scrollHeight;lastSignature=signature;
      }
      const busy=detail.tasks.some(t=>active(t));root.querySelector('[data-ai-state]').textContent=busy?'正在处理…':'准备就绪';updateProviders();
     }else{messages.innerHTML=emptyState();updateProviders()}
    }finally{loading=false}
   };
-  form.addEventListener('submit',event=>{event.preventDefault();if(sending||!form.reportValidity())return;run(async()=>{
+  form.addEventListener('submit',event=>{event.preventDefault();if(sending||uploading||!form.reportValidity())return;run(async()=>{
    sending=true;updateProviders();root.querySelector('[data-ai-error]').textContent='';
    try{
     const mode=form.elements.mode.value,content=form.elements.prompt.value.trim();if(!content&&!attachments.length)return;
     if(!conversationID){const c=await api('/admin/ai/conversations','POST',{provider_id:form.elements.service.value});conversationID=c.id;conversations.unshift(c);const nav=root.querySelector('.ai-history nav');if(nav.querySelector('.ai-history-empty'))nav.innerHTML='';nav.insertAdjacentHTML('afterbegin',`<div class="ai-history-row" data-ai-history-title="${esc(c.title)}"><a href="#/admin/ai-assistant/${esc(c.id)}" aria-current="page">${aiIcon('comment-discussion')}<span data-user-content>${esc(c.title)}</span></a><button type="button" class="ai-history-menu" data-ai-conversation-menu="${esc(c.id)}" aria-label="管理会话">•••</button></div>`);history.replaceState(null,'',`#/admin/ai-assistant/${encodeURIComponent(c.id)}`)}
-    if(workingTask()){const payload={content};payload.request_key=submissionKey(payload);await api(`/admin/ai/conversations/${encodeURIComponent(conversationID)}/steer`,'POST',payload)}
-    else if(['image','video'].includes(mode)){if(attachments.length)throw new Error('图片和视频创作暂不接收附件，请先移除附件');const payload={conversation_id:conversationID,provider_id:form.elements.service.value,model:form.elements.provider.value,capability:mode,filename:form.elements.filename.value||'创作素材',prompt:content,seconds:mode==='video'?Number(form.elements.seconds.value):0};payload.request_key=submissionKey(payload);await api('/admin/ai/media','POST',payload)}
-    else{const payload={content:(mode==='chat'?'':`请生成可下载的 ${ {excel:'Excel',word:'Word',presentation:'PowerPoint'}[mode]} 文件：\n`)+content,provider_id:form.elements.service.value,model:form.elements.provider.value,files:attachments.map(a=>a.id),planning};payload.request_key=submissionKey(payload);await api(`/admin/ai/conversations/${encodeURIComponent(conversationID)}/messages`,'POST',payload)}
-    pendingSubmission=null;form.elements.prompt.value='';attachments=[];drawUploads();await reload();
+    if(workingTask()){if(attachments.length||mode!=='chat')throw new Error('当前任务只接受文字补充。草稿已保留，可在任务完成后发送。');const payload={content};payload.request_key=submissionKey(payload);await api(`/admin/ai/conversations/${encodeURIComponent(conversationID)}/steer`,'POST',payload)}
+    else if(mode==='image'){if(attachments.length)throw new Error('生成图片前请先移除草稿附件');const payload={conversation_id:conversationID,provider_id:form.elements.service.value,model:form.elements.provider.value,capability:mode,filename:form.elements.filename.value||'创作素材',size:form.elements.size.value,prompt:content};payload.request_key=submissionKey(payload);await api('/admin/ai/media','POST',payload)}
+    else{const payload={content:(mode==='chat'?'':`请生成可下载的 ${ {excel:'Excel',word:'Word',presentation:'PowerPoint'}[mode]} 文件：\n`)+content,provider_id:form.elements.service.value,model:form.elements.provider.value,files:attachments.map(a=>a.id),planning,auto_approve:scopeInputs.filter(i=>i.checked).map(i=>i.value)};payload.request_key=submissionKey(payload);await api(`/admin/ai/conversations/${encodeURIComponent(conversationID)}/messages`,'POST',payload)}
+    scopeInputs.forEach(i=>{i.checked=false});approvalPanel.open=false;pendingSubmission=null;form.elements.prompt.value='';attachments=[];drawUploads();await reload();
    }finally{sending=false;updateProviders()}
   })});
   form.elements.prompt.addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing&&event.keyCode!==229){event.preventDefault();if(!form.querySelector('[data-ai-send]').disabled)form.requestSubmit()}});
-  await reload();const poll=async()=>{if(disposed||!root.isConnected)return;if(!document.hidden)try{await reload()}catch(e){showError(e)}timer=setTimeout(poll,3500)};timer=setTimeout(poll,3500);
+  await reload();const poll=async()=>{if(disposed||!root.isConnected)return;if(!document.hidden)try{await reload()}catch(e){const state=root.querySelector('[data-ai-state]');if(state)state.textContent='连接中断，正在重试…'}timer=setTimeout(poll,3500)};timer=setTimeout(poll,3500);
  }
 
  async function models(){
   modelEvents?.abort();modelEvents=new AbortController();
   providers=await api('/admin/ai/providers');if(disposed)return;
   root.innerHTML=heading('AI 模型配置','管理可用的 AI 服务，在聊天中选择服务商和模型。',`<button type="button" data-ai-add>${aiIcon('plus')}添加 AI 服务</button><a class="button secondary" href="#/admin/ai-assistant">打开 AI 助手</a>`)+
-   `<div class="ai-provider-filters"><label><span class="sr-only">筛选能力</span><select data-ai-capability><option value="">全部服务</option><option value="chat">聊天与工具调用</option><option value="image">图片生成</option><option value="video">视频生成</option></select></label><label class="ai-search">${aiIcon('search')}<span class="sr-only">搜索配置名称</span><input type="search" placeholder="搜索配置名称或模型" data-ai-provider-search></label></div><section class="ai-provider-grid">${providers.map(p=>`<article class="ai-service-card" data-ai-service-card data-capability="${esc(p.capability)}" data-search="${esc(p.name+' '+p.model)}"><header><span class="ai-avatar">${aiIcon('hubot')}</span><div><h2 data-user-content>${esc(p.name)}</h2><small>${{chat:'聊天与工具调用',image:'图片生成',video:'视频生成'}[p.capability]}</small></div></header><p class="ai-endpoint" data-user-content>${esc(p.base_url)}</p><p class="ai-key-state">${aiIcon('shield-check')}API Key 已加密保存</p><p class="ai-model-name" data-user-content>${esc(p.model)}</p><small class="ai-model-count">${p.models?.length||1} 个模型</small><div class="ai-service-state"><span>启用状态</span><span class="ai-status ${p.enabled?'ai-status-completed':''}">${p.enabled?'已启用':'已停用'}</span></div><footer><button type="button" class="secondary" data-ai-edit-provider="${esc(p.id)}">${aiIcon('gear')}编辑配置</button>${p.capability==='chat'?`<button type="button" class="secondary" data-ai-refresh-models="${esc(p.id)}">刷新模型</button>`:''}</footer></article>`).join('')}<button type="button" class="ai-service-add" data-ai-add-tile>${aiIcon('plus')}<strong>添加 AI 服务</strong><span>连接聊天、图片或视频模型</span></button></section><dialog class="ai-settings-drawer" data-ai-provider-dialog aria-labelledby="ai-model-editor-title"><header><h2 id="ai-model-editor-title" data-ai-editor-title>连接模型服务</h2><button type="button" class="text-link" data-ai-provider-close>关闭</button></header><form data-ai-provider-form autocomplete="off"><input type="hidden" name="id"><label>服务商预设<select name="preset">${aiPresets.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label><div class="form-row"><label>配置名称<input name="name" maxlength="100" required></label><label>能力<select name="capability"><option value="chat">聊天与工具调用</option><option value="image">图片生成</option><option value="video">视频生成</option></select></label></div><label>API 协议<select name="protocol"><option value="openai">OpenAI 兼容协议</option><option value="anthropic">Anthropic Messages</option><option value="dashscope">百炼图片 / 万相视频</option></select></label><label>API 基础地址<input name="base_url" type="url" required maxlength="500" placeholder="https://api.example.com/v1"></label><label>默认模型<input name="model" maxlength="150" placeholder="留空自动读取，或填写服务商的模型标识" spellcheck="false"></label><p class="hint">聊天服务可自动读取模型列表；不提供列表接口的服务请手动填写。</p><label>API Key<input name="api_key" type="password" maxlength="4096" autocomplete="new-password" required></label><label class="check"><input name="enabled" type="checkbox" checked>启用此模型</label>${errorMarkup}<footer class="actions"><button type="submit">保存模型</button><button type="button" class="secondary" data-ai-reset>取消</button></footer></form></dialog>`;
+   `<div class="ai-provider-filters"><label><span class="sr-only">筛选能力</span><select data-ai-capability><option value="">全部服务</option><option value="chat">聊天与工具调用</option><option value="image">图片生成</option></select></label><label class="ai-search">${aiIcon('search')}<span class="sr-only">搜索配置名称</span><input type="search" placeholder="搜索配置名称或模型" data-ai-provider-search></label></div><section class="ai-provider-grid">${providers.map(p=>`<article class="ai-service-card" data-ai-service-card data-capability="${esc(p.capability)}" data-search="${esc(p.name+' '+p.model)}"><header><span class="ai-avatar">${aiIcon('hubot')}</span><div><h2 data-user-content>${esc(p.name)}</h2><small>${{chat:'聊天与工具调用',image:'图片生成'}[p.capability]}</small></div></header><p class="ai-endpoint" data-user-content>${esc(p.base_url)}</p><p class="ai-key-state">${aiIcon('shield-check')}API Key 已加密保存</p><p class="ai-model-name" data-user-content>${esc(p.model)}</p><small class="ai-model-count">${p.models?.length||1} 个模型</small><div class="ai-service-state"><span>启用状态</span><span class="ai-status ${p.enabled?'ai-status-completed':''}">${p.enabled?'已启用':'已停用'}</span></div><footer><button type="button" class="secondary" data-ai-edit-provider="${esc(p.id)}">${aiIcon('gear')}编辑配置</button>${p.capability==='chat'?`<button type="button" class="secondary" data-ai-refresh-models="${esc(p.id)}">刷新模型</button>`:''}</footer></article>`).join('')}<button type="button" class="ai-service-add" data-ai-add-tile>${aiIcon('plus')}<strong>添加 AI 服务</strong><span>连接聊天或图片模型</span></button></section><dialog class="ai-settings-drawer" data-ai-provider-dialog aria-labelledby="ai-model-editor-title"><header><h2 id="ai-model-editor-title" data-ai-editor-title>连接模型服务</h2><button type="button" class="text-link" data-ai-provider-close>关闭</button></header><form data-ai-provider-form autocomplete="off"><input type="hidden" name="id"><label>服务商预设<select name="preset">${aiPresets.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label><div class="form-row"><label>配置名称<input name="name" maxlength="100" required></label><label>能力<select name="capability"><option value="chat">聊天与工具调用</option><option value="image">图片生成</option></select></label></div><label>API 协议<select name="protocol"><option value="openai">OpenAI 兼容协议</option><option value="anthropic">Anthropic Messages</option><option value="dashscope">百炼图片</option></select></label><label>API 基础地址<input name="base_url" type="url" required maxlength="500" placeholder="https://api.example.com/v1"></label><label>默认模型<input name="model" maxlength="150" placeholder="留空自动读取，或填写服务商的模型标识" spellcheck="false"></label><p class="hint">聊天服务可自动读取模型列表；不提供列表接口的服务请手动填写。</p><label>API Key<input name="api_key" type="password" maxlength="4096" autocomplete="new-password" required></label><label class="check"><input name="enabled" type="checkbox" checked>启用此模型</label>${errorMarkup}<footer class="actions"><button type="submit">保存模型</button><button type="button" class="secondary" data-ai-reset>取消</button></footer></form></dialog>`;
   const form=root.querySelector('[data-ai-provider-form]');
   const preset=()=>{const p=aiPresets.find(x=>x.id===form.elements.preset.value);for(const [key,value] of Object.entries({name:p.name,protocol:p.protocol,capability:p.capability,base_url:p.url}))form.elements[key].value=value;form.elements.model.required=p.capability!=='chat'};preset();
   form.elements.preset.addEventListener('change',preset);form.elements.capability.addEventListener('change',()=>{form.elements.model.required=form.elements.capability.value!=='chat'});

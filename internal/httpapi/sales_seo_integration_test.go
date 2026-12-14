@@ -127,6 +127,24 @@ func testSalesSEO(a *testApp, admin, customer *browser) {
 	if transactions.Total != 3 || receiptTotal != report.Metrics.Gross {
 		t.Fatalf("drill-down does not reconcile: %+v", transactions)
 	}
+	t.Run("AI reconciles a plan across local midnight and exports its ledger", func(t *testing.T) {
+		// Another plan for the same product must not appear in the filtered export.
+		otherPlan := plan
+		otherPlan.ID, otherPlan.Name = id(), "Sibling plan"
+		if err := a.db.Create(&otherPlan).Error; err != nil {
+			t.Fatal(err)
+		}
+		otherVersion := version
+		otherVersion.ID, otherVersion.PlanID = id(), otherPlan.ID
+		if err := a.db.Create(&otherVersion).Error; err != nil {
+			t.Fatal(err)
+		}
+		otherOrder, _ := makeOrder(3, 7777, "paid")
+		if err := a.db.Model(&otherOrder).Update("plan_version_id", otherVersion.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		testAISalesExport(t, a, admin, product.ID, plan.ID, payment.Environment)
+	})
 	customer = &browser{}
 	pwd, err := security.HashPassword("sales-permissions-password")
 	if err != nil {

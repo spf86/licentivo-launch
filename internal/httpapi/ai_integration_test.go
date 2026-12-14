@@ -66,14 +66,14 @@ func TestAIAdminWorkflow(t *testing.T) {
 	if err = storage.Initialize(ctx, db); err != nil {
 		t.Fatal("AI migration", err)
 	}
-	var calls, videoCreates atomic.Int32
+	var calls atomic.Int32
+	var failOnce atomic.Bool
 	var lastChatModel atomic.Value
 	var slowStarted = make(chan struct{}, 1)
 	var pngBytes bytes.Buffer
 	_ = png.Encode(&pngBytes, image.NewRGBA(image.Rect(0, 0, 2, 2)))
 	client := &ai.Client{HTTP: &http.Client{Transport: aiRoundTrip(func(r *http.Request) (*http.Response, error) {
 		calls.Add(1)
-		raw := []byte{}
 		body := map[string]any{}
 		switch {
 		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/models"):
@@ -86,6 +86,10 @@ func TestAIAdminWorkflow(t *testing.T) {
 			}
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 				t.Fatal(err)
+			}
+			catalog, _ := json.Marshal(request.Tools)
+			if bytes.Contains(catalog, []byte("generate_video")) {
+				t.Fatal("retired tool advertised")
 			}
 			lastChatModel.Store(request.Model)
 			for _, m := range request.Messages {
@@ -107,6 +111,29 @@ func TestAIAdminWorkflow(t *testing.T) {
 					return c
 				}
 				switch {
+				case prompt == "resume-after-model-error":
+					if !failOnce.Swap(true) {
+						return &http.Response{StatusCode: 503, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("{}"))}, nil
+					}
+					answer.Content = "model recovered"
+				case prompt == "native-settings-test":
+					answer.ToolCalls = append(answer.ToolCalls, call("open_admin_form", map[string]string{"route": "/#/admin/settings/mail", "summary": "在邮件设置中保存凭据并测试连接"}))
+				case strings.HasPrefix(prompt, "系统执行回执") && strings.Contains(prompt, "ai-auto-product"):
+					var saved struct{ ID string }
+					brace := strings.Index(prompt, "{")
+					if brace < 0 || json.Unmarshal([]byte(strings.TrimSpace(prompt[brace:])), &saved) != nil || saved.ID == "" {
+						t.Fatal("missing real product ID in receipt")
+					}
+					answer.ToolCalls = append(answer.ToolCalls, call("propose_change", map[string]any{"action": "create_document", "arguments": map[string]any{"product_id": saved.ID, "group_title": "Auto guides", "title": "Auto guide", "slug": "auto-guide", "body": "How to use the new product.", "publish": false}, "summary": "为刚刚创建的产品创建文档"}))
+				case strings.HasPrefix(prompt, "系统执行回执"):
+					answer.Content = "已核对执行回执。"
+				case strings.HasPrefix(prompt, "follow up with original attachment"):
+					if !strings.Contains(prompt, "Studio,1200") {
+						t.Fatal("reused attachment contents missing", prompt)
+					}
+					answer.Content = "read original attachment"
+				case strings.HasPrefix(prompt, "sales by plan "):
+					answer.ToolCalls = append(answer.ToolCalls, call("query_system", map[string]string{"area": "sales", "plan_id": strings.TrimPrefix(prompt, "sales by plan "), "time_zone": "America/New_York"}))
 				case strings.Contains(prompt, "slow-stop-test"):
 					select {
 					case slowStarted <- struct{}{}:
@@ -117,7 +144,11 @@ func TestAIAdminWorkflow(t *testing.T) {
 				case strings.HasPrefix(prompt, "plan-test"):
 					answer.ToolCalls = append(answer.ToolCalls, call("propose_plan", app.AIPlan{Title: "汇总经营情况", Goal: "inspect approved plan", Steps: []app.AIPlanStep{{Title: "查询经营概览", Tool: "query_system"}}}))
 				case strings.HasPrefix(prompt, "create product test"):
-					answer.ToolCalls = append(answer.ToolCalls, call("propose_change", map[string]any{"action": "save_product", "arguments": map[string]any{"name": "AI Product", "slug": "ai-created-product", "status": "draft", "content": app.ProductContent{Summary: "Created through confirmed AI task"}}, "summary": "创建草稿产品 AI Product"}))
+					slug := "ai-created-product"
+					if strings.HasSuffix(prompt, " auto") || strings.HasSuffix(prompt, " revoke") {
+						slug = "ai-auto-product"
+					}
+					answer.ToolCalls = append(answer.ToolCalls, call("propose_change", map[string]any{"action": "save_product", "arguments": map[string]any{"name": "AI Product", "slug": slug, "status": "draft", "content": app.ProductContent{Summary: "Created through confirmed AI task"}}, "summary": "创建草稿产品 AI Product"}))
 				case strings.HasPrefix(prompt, "create document test:"):
 					productID := strings.TrimPrefix(prompt, "create document test:")
 					answer.ToolCalls = append(answer.ToolCalls, call("propose_change", map[string]any{"action": "create_document", "arguments": map[string]any{"product_id": productID, "group_title": "AI Guides", "title": "Getting Started", "slug": "ai-getting-started", "body": "# Getting started\nInstall and sign in.", "publish": false}, "summary": "创建含正文的产品使用指南草稿"}))
@@ -131,28 +162,36 @@ func TestAIAdminWorkflow(t *testing.T) {
 					answer.ToolCalls = append(answer.ToolCalls, call("query_system", map[string]string{"area": "overview"}))
 				}
 			}
+			// Keep running through worker slices until twelve real query receipts exist.
+			for i := len(request.Messages) - 1; i >= 0; i-- {
+				if request.Messages[i].Role != "user" {
+					continue
+				}
+				if request.Messages[i].Content == "durable-sequence" {
+					rounds := 0
+					for _, m := range request.Messages[i+1:] {
+						if m.Role == "tool" {
+							rounds++
+						}
+					}
+					answer = ai.Message{Role: "assistant", Content: "twelve checks complete"}
+					if rounds < 12 {
+						c := ai.Call{ID: fmt.Sprintf("round_%d", rounds), Type: "function"}
+						c.Function.Name = "query_system"
+						c.Function.Arguments = `{"area":"recovery"}`
+						answer.Content = ""
+						answer.ToolCalls = []ai.Call{c}
+					}
+				}
+				break
+			}
 			body = map[string]any{"choices": []any{map[string]any{"message": answer}}}
 		case strings.HasSuffix(r.URL.Path, "/images/generations"):
 			body = map[string]any{"data": []any{map[string]string{"b64_json": base64.StdEncoding.EncodeToString(pngBytes.Bytes())}}}
-		case strings.HasSuffix(r.URL.Path, "/video-synthesis"):
-			videoCreates.Add(1)
-			if r.Header.Get("X-DashScope-Async") != "enable" {
-				t.Fatal("not async")
-			}
-			body = map[string]any{"output": map[string]string{"task_id": "video_test_1", "task_status": "PENDING"}}
-		case strings.Contains(r.URL.Path, "/tasks/"):
-			body = map[string]any{"output": map[string]string{"task_id": "video_test_1", "task_status": "SUCCEEDED", "video_url": "https://media.example.com/result.mp4"}}
-		case r.URL.Host == "media.example.com":
-			if r.Header.Get("Authorization") != "" {
-				t.Fatal("API key forwarded to CDN")
-			}
-			raw = []byte("\x00\x00\x00\x18ftypisomtest-mp4-payload")
 		default:
 			t.Fatal("unexpected provider request", r.URL.Path)
 		}
-		if raw == nil || len(raw) == 0 {
-			raw, _ = json.Marshal(body)
-		}
+		raw, _ := json.Marshal(body)
 		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(raw))}, nil
 	})}}
 	key := bytes.Repeat([]byte{9}, 32)
@@ -201,10 +240,12 @@ func TestAIAdminWorkflow(t *testing.T) {
 			t.Fatal("AI stylesheet missing from actual entry", path, w.Code)
 		}
 	}
+	clientAddr := "127.0.0.1:5000"
 	request := func(role, method, path string, body any) *httptest.ResponseRecorder {
 		t.Helper()
 		raw, _ := json.Marshal(body)
 		r := httptest.NewRequest(method, "/api/v1"+path, bytes.NewReader(raw))
+		r.RemoteAddr = clientAddr
 		r.Header.Set("Content-Type", "application/json")
 		if role != "" {
 			r.AddCookie(&http.Cookie{Name: "launch_session", Value: tokens[role]})
@@ -230,7 +271,9 @@ func TestAIAdminWorkflow(t *testing.T) {
 	}
 	chatModel := provider("chat", "openai", "test-chat", "https://api.deepseek.com/v1")
 	imageModel := provider("image", "openai", "gpt-image-test", "https://api.openai.com/v1")
-	videoModel := provider("video", "dashscope", "test-video", "https://dashscope.aliyuncs.com/api/v1")
+	if w := request("admin", "PUT", "/admin/ai/providers", app.AIProviderInput{Name: "old", Protocol: "dashscope", Capability: "video", Model: "old", BaseURL: "https://api.example.com/v1", APIKey: "fixture", Enabled: true}); w.Code != 400 {
+		t.Fatal("retired provider accepted", w.Code)
+	}
 	var stored storage.AIProvider
 	_ = db.First(&stored, "id = ?", chatModel.ID)
 	if bytes.Contains(stored.Secret, []byte("ai-private-key")) {
@@ -312,6 +355,7 @@ func TestAIAdminWorkflow(t *testing.T) {
 	}
 	ok(request("admin", "POST", "/admin/ai/tasks/"+proposal.ID+"/decision", map[string]string{"decision": "confirm"}))
 	process()
+	process()
 	db.First(&settings)
 	if !bytes.Contains(settings.Brand, []byte("AI Updated Store")) {
 		var failed storage.AITask
@@ -330,6 +374,7 @@ func TestAIAdminWorkflow(t *testing.T) {
 	}
 	ok(request("admin", "POST", "/admin/ai/tasks/"+proposal.ID+"/decision", map[string]string{"decision": "confirm"}))
 	process()
+	process()
 	db.First(&settings)
 	if !bytes.Contains(settings.Brand, []byte("Manual Store")) {
 		t.Fatal("stale preview overwrote manual changes")
@@ -346,20 +391,127 @@ func TestAIAdminWorkflow(t *testing.T) {
 	}
 	ok(request("admin", "POST", "/admin/ai/tasks/"+i.ID+"/decision", map[string]string{"decision": "confirm"}))
 	process()
-	v := media("video", videoModel)
-	ok(request("admin", "POST", "/admin/ai/tasks/"+v.ID+"/decision", map[string]string{"decision": "confirm"}))
-	process()
-	var videoTask storage.AITask
-	db.First(&videoTask, "id = ?", v.ID)
-	if videoTask.Status != "submitted" || videoTask.RemoteID != "video_test_1" {
-		t.Fatal("video submission not persisted", videoTask.Status, videoTask.Error)
-	}
-	db.Model(&videoTask).Update("available_at", at.Add(-time.Minute))
-	process()
-	db.First(&videoTask, "id = ?", v.ID)
-	if videoTask.Status != "completed" || videoCreates.Load() != 1 {
-		t.Fatal("video polling duplicated submission", videoTask.Status, videoTask.Error)
-	}
+	t.Run("confirmed image is downloadable", func(t *testing.T) {
+		var file storage.AIArtifact
+		if err := db.First(&file, "task_id = ?", i.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		w := request("admin", "GET", "/admin/ai/artifacts/"+file.ID, nil)
+		ok(w)
+		if file.Filename != "素材.png" || file.MIME != "image/png" || !bytes.Equal(w.Body.Bytes(), pngBytes.Bytes()) {
+			t.Fatal("download did not match generated image")
+		}
+	})
+	t.Run("retired video tasks cannot submit and keep their receipts", func(t *testing.T) {
+		before := calls.Load()
+		legacy := stored
+		legacy.ID, legacy.Capability, legacy.Protocol = newFixtureID(t), "video", "dashscope"
+		if err := db.Create(&legacy).Error; err != nil {
+			t.Fatal(err)
+		}
+		if w := request("admin", "POST", "/admin/ai/media", app.AIMediaInput{ConversationID: c.ID, ProviderID: legacy.ID, RequestKey: newFixtureID(t), Capability: "video", Filename: "old", Prompt: "old"}); w.Code != 400 {
+			t.Fatal("retired media request accepted", w.Code)
+		}
+		ids := map[string]string{}
+		for _, status := range []string{"awaiting_confirmation", "queued", "running", "submitted", "completed"} {
+			id := newFixtureID(t)
+			row := storage.AITask{ID: id, RequestKey: id, Kind: "video", Status: status, Title: "历史任务", OwnerID: users["admin"].ID, ConversationID: c.ID, ProviderID: legacy.ID, Input: json.RawMessage(`{}`), Result: json.RawMessage(`{}`), CreatedAt: at, UpdatedAt: at, AvailableAt: at}
+			if status == "submitted" {
+				row.RemoteID = "historical-receipt"
+			}
+			if err := db.Create(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+			ids[status] = id
+		}
+		if w := request("admin", "POST", "/admin/ai/tasks/"+ids["awaiting_confirmation"]+"/decision", map[string]string{"decision": "confirm"}); w.Code != 410 {
+			t.Fatal("legacy confirmation accepted", w.Code)
+		}
+		if worked, err := svc.ProcessAI(ctx); err != nil || worked {
+			t.Fatal("worker claimed a historical request", err)
+		}
+		fileID := newFixtureID(t)
+		oldBytes := []byte("\x00\x00\x00\x18ftypisom-historical-fixture")
+		file := storage.AIArtifact{ID: fileID, OwnerID: users["admin"].ID, ConversationID: c.ID, TaskID: ids["completed"], Filename: "历史素材.mp4", MIME: "video/mp4", Size: int64(len(oldBytes)), Path: fileID + ".bin", CreatedAt: at}
+		vault, err := security.NewVault(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sealed, err := vault.Seal(oldBytes, "ai-artifact:"+file.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(uploadDir, "ai-artifacts", file.Path), sealed, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&file).Error; err != nil {
+			t.Fatal(err)
+		}
+		planIDs := map[string]string{}
+		for _, tool := range []string{"generate_video", "generate_image"} {
+			id := newFixtureID(t)
+			steps, _ := json.Marshal(map[string]any{"content": "generate_video in prose", "plan": app.AIPlan{Title: "创作", Goal: "创作", Steps: []app.AIPlanStep{{Title: "生成文件", Tool: tool}}}})
+			row := storage.AITask{ID: id, RequestKey: id, Kind: "plan", Status: "awaiting_confirmation", Input: steps, Result: json.RawMessage(`{}`), AvailableAt: at, CreatedAt: at, UpdatedAt: at, ConversationID: c.ID, OwnerID: users["admin"].ID}
+			if err := db.Create(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+			planIDs[tool] = id
+		}
+		for n := 0; n < 2; n++ {
+			if err := storage.Initialize(ctx, db); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for tool, id := range planIDs {
+			var plan storage.AITask
+			if err := db.First(&plan, "id = ?", id).Error; err != nil {
+				t.Fatal(err)
+			}
+			if tool == "generate_video" && plan.Status != "cancelled" || tool == "generate_image" && plan.Status != "awaiting_confirmation" {
+				t.Fatal("unexpected legacy plan state", tool, plan.Status)
+			}
+			if tool == "generate_image" {
+				ok(request("admin", "POST", "/admin/ai/tasks/"+id+"/decision", map[string]string{"decision": "cancel"}))
+			}
+		}
+		for original, expected := range map[string]string{"awaiting_confirmation": "cancelled", "queued": "cancelled", "running": "unknown", "submitted": "unknown", "completed": "completed"} {
+			w := request("admin", "GET", "/admin/ai/tasks/"+ids[original], nil)
+			ok(w)
+			detail := data[struct {
+				Task app.AITaskView `json:"task"`
+			}](t, w).Task
+			if detail.Status != expected || original == "submitted" && detail.RemoteID != "historical-receipt" {
+				t.Fatal(original, detail.Status, detail.RemoteID)
+			}
+		}
+		if err := db.First(&legacy, "id = ?", legacy.ID).Error; err != nil || legacy.Enabled {
+			t.Fatal("legacy provider still available", err)
+		}
+		for _, suffix := range []string{"", "?preview=1"} {
+			url := "/admin/ai/artifacts/" + file.ID + suffix
+			w := request("admin", "GET", url, nil)
+			ok(w)
+			if !bytes.Equal(w.Body.Bytes(), oldBytes) || request("other_admin", "GET", url, nil).Code != 404 {
+				t.Fatal("historical file or its ownership changed", suffix)
+			}
+		}
+		list := request("admin", "GET", "/admin/ai/providers", nil)
+		ok(list)
+		if bytes.Contains(list.Body.Bytes(), []byte(legacy.ID)) || request("admin", "POST", "/admin/ai/providers/"+legacy.ID+"/refresh", map[string]any{}).Code != 404 || calls.Load() != before {
+			t.Fatal("retired provider still reachable")
+		}
+		past := storage.AIConversation{ID: newFixtureID(t), ProviderID: legacy.ID, OwnerID: users["admin"].ID, Title: "历史会话", CreatedAt: at, UpdatedAt: at}
+		if err := db.Create(&past).Error; err != nil {
+			t.Fatal(err)
+		}
+		w := request("admin", "POST", "/admin/ai/conversations/"+past.ID+"/messages", app.AIChatInput{Content: "继续对话", RequestKey: newFixtureID(t)})
+		ok(w)
+		var resumed storage.AITask
+		if err := db.First(&resumed, "id = ?", data[app.AITaskView](t, w).ID).Error; err != nil || resumed.ProviderID != chatModel.ID {
+			t.Fatal("historical conversation did not resume with chat", err)
+		}
+		process()
+	})
 	schedule, err := svc.SaveAISchedule(ctx, app.Principal{User: users["admin"], Role: "admin"}, app.AIScheduleInput{ConversationID: c.ID, ProviderID: chatModel.ID, Name: "readonly", Goal: "readonly attempt", IntervalMinutes: 15, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
@@ -440,8 +592,36 @@ func TestAIAdminWorkflow(t *testing.T) {
 		if lastChatModel.Load() != "test-vision" {
 			t.Fatal("selected model ignored")
 		}
+		send("follow up using the selected model")
+		process()
+		if lastChatModel.Load() != "test-vision" {
+			t.Fatal("follow-up switched to the service default")
+		}
+		if err := db.Model(&storage.AIProvider{}).Where("id = ?", chatModel.ID).Update("models", `[{"id":"test-chat"}]`).Error; err != nil {
+			t.Fatal(err)
+		}
+		send("follow up after the selected model was removed")
+		process()
+		if lastChatModel.Load() != "test-chat" {
+			t.Fatal("unavailable conversation model did not fall back to the default")
+		}
+		ok(request("admin", "POST", "/admin/ai/providers/"+chatModel.ID+"/refresh", map[string]any{}))
 		if request("admin", "POST", "/admin/ai/conversations/"+c.ID+"/messages", app.AIChatInput{Content: "inspect", Model: "not-configured", RequestKey: newFixtureID(t)}).Code != 400 {
 			t.Fatal("unlisted model accepted")
+		}
+	})
+	t.Run("AI sales report uses requested time zone and plan", func(t *testing.T) {
+		planID := newFixtureID(t)
+		task := send("sales by plan " + planID)
+		process()
+		var trace storage.AIMessage
+		if err := db.First(&trace, "task_id = ? AND role = ?", task.ID, "tool").Error; err != nil {
+			t.Fatal(err)
+		}
+		tool, raw, _ := strings.Cut(trace.Content, "\n")
+		var report app.SalesReport
+		if tool != "query_system" || json.Unmarshal([]byte(raw), &report) != nil || report.Query.PlanID != planID || report.Query.TimeZone != "America/New_York" {
+			t.Fatalf("unexpected sales report filters: %+v", report.Query)
 		}
 	})
 	t.Run("uploads extraction ownership and idempotency", func(t *testing.T) {
@@ -486,6 +666,38 @@ func TestAIAdminWorkflow(t *testing.T) {
 		if request("other_admin", "POST", "/admin/ai/conversations/"+otherID+"/messages", app.AIChatInput{Files: []string{upload.ID}, RequestKey: newFixtureID(t)}).Code != 404 {
 			t.Fatal("foreign upload bound")
 		}
+		in.Content, in.RequestKey = "follow up with original attachment", newFixtureID(t)
+		ok(request("admin", "POST", "/admin/ai/conversations/"+c.ID+"/messages", in))
+		process()
+		readFile := func() app.AIUploadView {
+			t.Helper()
+			w := request("admin", "GET", "/admin/ai/conversations/"+c.ID, nil)
+			ok(w)
+			for _, m := range data[struct {
+				Messages []app.AIMessageView `json:"messages"`
+			}](t, w).Messages {
+				for _, f := range m.Files {
+					if f.ID == upload.ID {
+						return f
+					}
+				}
+			}
+			t.Fatal("attachment history missing")
+			return app.AIUploadView{}
+		}
+		if readFile().URL != upload.URL {
+			t.Fatal("available attachment lost its download")
+		}
+		if err := db.Model(&row).Update("expires_at", at.Add(-time.Minute)).Error; err != nil {
+			t.Fatal(err)
+		}
+		if file := readFile(); file.URL != "" || file.Filename != "facts.csv" {
+			t.Fatal("expired attachment history", file)
+		}
+		in.RequestKey = newFixtureID(t)
+		if w := request("admin", "POST", "/admin/ai/conversations/"+c.ID+"/messages", in); w.Code != 404 || !strings.Contains(w.Body.String(), "AI_FILE_UNAVAILABLE") {
+			t.Fatal("expired attachment accepted", w.Code)
+		}
 	})
 	t.Run("plan confirmation and execution", func(t *testing.T) {
 		w := request("admin", "POST", "/admin/ai/conversations/"+c.ID+"/messages", app.AIChatInput{Content: "plan-test overview", Planning: true, RequestKey: newFixtureID(t)})
@@ -506,6 +718,110 @@ func TestAIAdminWorkflow(t *testing.T) {
 			t.Fatal("plan failed", planned.Error)
 		}
 	})
+	t.Run("durable multi-round chat and native form continuation", func(t *testing.T) {
+		clientAddr = "127.0.0.3:5002"
+		defer func() { clientAddr = "127.0.0.1:5000" }()
+		interrupted := send("resume-after-model-error")
+		process()
+		var paused storage.AITask
+		if err := db.First(&paused, "id = ?", interrupted.ID).Error; err != nil || paused.Status != "paused" || len(paused.Checkpoint) == 0 {
+			t.Fatal("model error lost the request", err, paused.Status)
+		}
+		ok(request("admin", "POST", "/admin/ai/tasks/"+paused.ID+"/decision", map[string]string{"decision": "continue"}))
+		process()
+		if err := db.First(&paused, "id = ?", interrupted.ID).Error; err != nil || paused.Status != "completed" || !strings.Contains(string(paused.Result), "model recovered") {
+			t.Fatal("resume did not finish", err, paused.Status)
+		}
+		task := send("durable-sequence")
+		for range 4 {
+			process()
+		}
+		var end storage.AITask
+		if err := db.First(&end, "id = ?", task.ID).Error; err != nil || end.Status != "completed" || string(end.Result) != `"twelve checks complete"` {
+			t.Fatal("rounds lost across slices", end.Status, string(end.Result), err)
+		}
+		var calls int64
+		if err := db.Model(&storage.AIMessage{}).Where("task_id = ? AND role = 'tool'", task.ID).Count(&calls).Error; err != nil || calls != 12 {
+			t.Fatal("expected 12 distinct tool receipts", calls, err)
+		}
+		parent := send("native-settings-test")
+		process()
+		var form storage.AITask
+		if err := db.First(&form, "parent_task_id = ? AND kind = 'handoff'", parent.ID).Error; err != nil || form.Status != "awaiting_confirmation" {
+			t.Fatal(form, err)
+		}
+		if w := request("other_admin", "POST", "/admin/ai/tasks/"+form.ID+"/decision", map[string]string{"decision": "form_done"}); w.Code != 404 {
+			t.Fatal("another administrator completed a step", w.Code)
+		}
+		ok(request("admin", "POST", "/admin/ai/tasks/"+form.ID+"/decision", map[string]string{"decision": "form_done"}))
+		process()
+		var resumed storage.AITask
+		if err := db.First(&resumed, "id = ?", parent.ID).Error; err != nil || resumed.Status != "completed" || !strings.Contains(string(resumed.Result), "已核对执行回执") {
+			t.Fatal(resumed.Status, err)
+		}
+	})
+	t.Run("scoped auto approval and revocation", func(t *testing.T) {
+		clientAddr = "127.0.0.2:5001"
+		defer func() { clientAddr = "127.0.0.1:5000" }()
+		start := func(prompt string) app.AITaskView {
+			w := request("admin", "POST", "/admin/ai/conversations/"+c.ID+"/messages", app.AIChatInput{Content: prompt, AutoApprove: []string{"product_drafts"}, RequestKey: newFixtureID(t)})
+			ok(w)
+			parent := data[app.AITaskView](t, w)
+			process()
+			return parent
+		}
+		receipt := func(parent app.AITaskView) storage.AITask {
+			var child storage.AITask
+			if err := db.First(&child, "parent_task_id = ? AND kind = 'operation'", parent.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			return child
+		}
+		parent := start("create product test revoke")
+		child := receipt(parent)
+		if !child.AutoApproved || child.Status != "queued" {
+			t.Fatal("draft was not automatically approved", child.Status)
+		}
+		ok(request("admin", "POST", "/admin/ai/tasks/"+parent.ID+"/decision", map[string]string{"decision": "disable_auto"}))
+		if child = receipt(parent); child.AutoApproved || child.Status != "awaiting_confirmation" {
+			t.Fatal("grant was not revoked", child.Status)
+		}
+		ok(request("admin", "POST", "/admin/ai/tasks/"+child.ID+"/decision", map[string]string{"decision": "cancel"}))
+		process()
+		parent = start("change brand out of scope")
+		child = receipt(parent)
+		if child.AutoApproved || child.Status != "awaiting_confirmation" {
+			t.Fatal("brand change exceeded grant")
+		}
+		ok(request("admin", "POST", "/admin/ai/tasks/"+child.ID+"/decision", map[string]string{"decision": "cancel"}))
+		process()
+		parent = start("create product test auto")
+		child = receipt(parent)
+		process()
+		process()
+		if err := db.First(&child, "id = ?", child.ID).Error; err != nil || !child.AutoApproved || child.Status != "completed" {
+			t.Fatal("approved write failed", child.Status, child.Error)
+		}
+		var count int64
+		if err := db.Model(&storage.Product{}).Where("slug = ?", "ai-auto-product").Count(&count).Error; err != nil || count != 1 {
+			t.Fatal("expected one draft", count, err)
+		}
+		var doc storage.AITask
+		if err := db.First(&doc, "parent_task_id = ? AND action = 'create_document'", parent.ID).Error; err != nil || doc.Status != "awaiting_confirmation" {
+			t.Fatal("dependent document did not request its own approval", err, doc.Status)
+		}
+		ok(request("admin", "POST", "/admin/ai/tasks/"+doc.ID+"/decision", map[string]string{"decision": "confirm"}))
+		process()
+		process()
+		var product storage.Product
+		if err := db.First(&product, "slug = 'ai-auto-product'").Error; err != nil {
+			t.Fatal(err)
+		}
+		lib, err := svc.DocumentLibrary(ctx, app.Principal{User: users["admin"], Role: "admin"}, product.ID)
+		if err != nil || len(lib.Groups) != 1 || len(lib.Groups[0].Articles) != 1 {
+			t.Fatal("dependent document was not saved on the new product", err)
+		}
+	})
 	t.Run("create product and complete document", func(t *testing.T) {
 		confirm := func() storage.AITask {
 			t.Helper()
@@ -514,6 +830,7 @@ func TestAIAdminWorkflow(t *testing.T) {
 				t.Fatal("missing creation proposal")
 			}
 			ok(request("admin", "POST", "/admin/ai/tasks/"+proposal.ID+"/decision", map[string]string{"decision": "confirm"}))
+			process()
 			process()
 			db.First(&proposal, "id = ?", proposal.ID)
 			if proposal.Status != "completed" {
@@ -545,6 +862,7 @@ func TestAIAdminWorkflow(t *testing.T) {
 		var failed storage.AITask
 		db.Where("conversation_id = ? AND kind = ? AND status = ?", c.ID, "operation", "awaiting_confirmation").First(&failed)
 		ok(request("admin", "POST", "/admin/ai/tasks/"+failed.ID+"/decision", map[string]string{"decision": "confirm"}))
+		process()
 		process()
 		db.First(&failed, "id = ?", failed.ID)
 		after, err := svc.DocumentLibrary(ctx, app.Principal{User: users["admin"], Role: "admin"}, product.ID)

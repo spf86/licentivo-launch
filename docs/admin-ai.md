@@ -42,22 +42,37 @@ multimodal protocol and require a model with vision support.
 Uploads and extracted text are vault-encrypted and owned by the administrator.
 They expire after 24 hours; expired files are cleaned by the AI worker. The active
 upload allowance is 64 MB / 100 files per administrator. Attachment IDs cannot be
-used by another administrator or bound to another conversation.
+used by another administrator or bound to another conversation. Select **继续使用** on an
+available attachment in the same conversation to include its contents in a new message.
+Expired attachments retain their filenames in conversation history.
 
-**Plan task** lets AI query first and propose a numbered plan. The plan itself
-requires confirmation; its executor can only use the tools and change actions
-listed in that plan. System mutations and paid media still have their individual
-confirmation cards. Planning does not create files or run changes.
+**Plan task** lets AI query first and propose up to 64 steps. Review the plan
+before execution. Its executor uses the approved tools and change actions.
+The worker saves encrypted checkpoints, waits for approval receipts and passes
+actual results, including newly created record IDs, to dependent steps.
+Use **从已保存步骤继续** after a model interruption or a 64-round pause.
+
+Open **本次自动审批** before sending a request to authorize specific operations
+for that request and its confirmed plan. The choices cover new product drafts,
+document drafts and SEO settings. The grant expires after 24 hours.
+**关闭本次自动审批** returns queued automatic changes to manual review. Refunds,
+staff changes, publishing and paid images require individual approval.
+
+The assistant can look up all 31 admin routes. For steps requiring credentials
+or a local file, open the linked admin page from the conversation. Complete the
+operation there, then return to the card and report completion. The worker
+receives that acknowledgment and can query the business record to verify it.
 
 While a chat task is running, **Send additional requirements** adds instructions
-to its next model step. **Stop** cancels a queued chat or interrupts an active
+to its next model step. A draft with attachments stays in the composer until the
+current task finishes or the administrator removes the attachments. **Stop** cancels a queued chat or interrupts an active
 model request and stops subsequent steps. Existing results and proposals remain.
 Committed business operations and already-submitted media are not rolled back.
 
 Each administrator owns their conversations, tasks and generated files. Other
 administrators can inspect the instance-wide AI operation log, but cannot open
 someone else's conversation/files or approve their tasks. Downloads recheck
-administrator authentication and ownership, including image/video previews.
+administrator authentication and ownership, including previews of generated files.
 
 ## Provider protocols
 
@@ -68,31 +83,27 @@ administrator authentication and ownership, including image/video previews.
 | Anthropic Claude | Messages | Chat and tool calls |
 | Alibaba Cloud Qwen | OpenAI compatible | Chat and tool calls |
 | Alibaba Cloud Qwen-Image | DashScope image generation | Text to image |
-| Alibaba Cloud Wan | DashScope video synthesis and tasks | Asynchronous text to video |
 | Zhipu GLM / Moonshot Kimi | OpenAI compatible | Chat and tool calls |
 | Custom public HTTPS endpoint | OpenAI compatible | Chat or image generation |
 
-Chat, image and video models are separate configurations; several configurations
-can use the same provider. The selected chat model does not need image/video
-capabilities: it can propose a task for a configured media model. Model identifiers,
-region/workspace endpoints, permissions and provider credits are supplied by the
-administrator. Presets are editable; a preset is not a claim that every model from
-that vendor supports tool calls.
+Chat and image models have separate configurations. Several configurations can
+use the same provider. A chat model can propose a task for a configured image
+model. The administrator supplies model identifiers, region or workspace endpoints,
+permissions and provider credits. Each preset is editable. Tool support depends
+on the selected model.
+
+Follow-up messages that omit the model reuse the conversation's last selection
+when it is available on the selected service. Otherwise they use that service's
+default model.
 
 DashScope images use `/services/aigc/image-generation/generation` with
-`input.messages` (the Qwen-Image generation API). Video uses
-`/services/aigc/video-generation/video-synthesis`, the asynchronous header, and
-`GET /tasks/{id}`. Select models supporting that API and their allowed dimensions
-and durations. The current UI accepts 2–15 second video requests and landscape or
-portrait 720p, or landscape 1080p; individual models may support a smaller subset.
-This implementation's video adapter uses the Wan synthesis API.
+`input.messages` (the Qwen-Image generation API).
 
 Protocol references: [Chat Completions](https://developers.openai.com/api/reference/resources/chat/methods/create),
 [Images](https://developers.openai.com/api/reference/resources/images/methods/generate),
 [Claude Messages](https://platform.claude.com/docs/en/api/messages),
 [DeepSeek tools](https://api-docs.deepseek.com/api/create-chat-completion/),
-[Qwen images](https://www.alibabacloud.com/help/en/model-studio/qwen-image-generation-and-editing-api-reference),
-[Wan video](https://www.alibabacloud.com/help/en/model-studio/text-to-video-api-reference).
+[Qwen images](https://www.alibabacloud.com/help/en/model-studio/qwen-image-generation-and-editing-api-reference).
 
 ## Management tools
 
@@ -101,6 +112,18 @@ sales analytics, customers and their purchases, orders, refunds, invoices,
 license synchronization, readiness, connection status, email configuration and
 budgets, expiry reminders, policies, SEO, documentation, staff, translations and
 audit records. Credentials/password hashes are never part of these views.
+
+Sales queries accept a plan ID and an IANA time zone, such as
+`America/New_York`, to match the filters in Sales Analytics. AI queries default
+to `Asia/Shanghai` when the time zone is omitted. The `sales_transactions` query
+takes the same filters and requires a currency. It supports pagination and an
+optional `payment`, `refund` or `reversal` event type.
+
+The `generate_sales_report` tool writes the Sales Analytics query, summary,
+prior-period comparison and daily ledger totals to an Excel workbook. The first
+sheet records the effective time zone, currency, environment and product/plan
+filters. Amounts use the currency’s minor unit. Integers longer than 15 digits
+are exported as text to preserve their exact value in Excel.
 
 The model can propose changes for brand/product content, plan versions and
 publishing/rollback/archive, default product, product documentation, SEO,
@@ -135,12 +158,15 @@ HTTP, shell, SQL or executable-code tool exposed to a model.
   slide-design or arbitrary-code engine.
 - Office files are generated in Go without requiring Python, Node, Microsoft
   Office or a model-side file-generation service on the deployed server.
-- Images accept PNG/JPEG/WebP output up to 20 MB. Video output must be MP4 and
-  at most 100 MB. Both are stored locally and use authenticated preview/download
-  routes rather than exposing temporary provider URLs.
-- Media generation first produces a confirmation task. After approval, videos
-  persist their remote task ID and are polled without repeating the paid create
-  request. Ambiguous interrupted work is marked for review rather than replayed.
+- The image composer offers square (1024 × 1024), landscape (1536 × 1024) and
+  portrait (1024 × 1536) sizes. An image-only installation can open a conversation
+  directly in image mode. Generation requires confirmation. PNG, JPEG and WebP
+  results up to 20 MB are stored locally and use authenticated preview and download routes. A
+  transient failure reading an image URL allows one more download attempt.
+- On upgrade or backup restore, legacy video configurations are disabled.
+  Unsubmitted video tasks and pending plans that require video generation are
+  cancelled. Tasks that may have reached a provider are marked for review, with the original provider task ID when available.
+  Completed tasks and their previously stored files remain accessible.
 - Scheduled checks support 15-minute to 30-day intervals, daily, weekly, monthly
   and one-time execution. Calendar schedules use an IANA time zone and local
   clock time; monthly dates absent from a month are skipped. They may only query and
@@ -192,11 +218,11 @@ unit tests; database cases require the appropriate isolated MySQL fixtures.
 cross-administrator isolation, vault encryption, all three Office formats,
 idempotent chat/file submission, confirmation/stale-preview enforcement, product
 and complete-document creation/rollback, scoped plan execution, model discovery,
-steering, active request cancellation, MCP permission/revocation/expiry, media
-submission and polling, scheduled read-only restrictions, revoked administrator
+steering, active request cancellation, MCP permission/revocation/expiry, confirmed
+image downloads, legacy task retirement, attachment reuse, scheduled read-only restrictions, revoked administrator
 access and searchable AI operation records.
 
 `node --test scripts/ai-workspace.test.mjs` checks generated media link handling
 and provider/capability separation. Live provider billing, model-specific quality,
-regional endpoints and real paid image/video generation require credentials and
+regional endpoints and paid image generation require credentials and
 deployment acceptance. Automated tests use deterministic provider fixtures.

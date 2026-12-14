@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {artifactCard,aiPresets,groupAIProviders,uploadCard} from '../internal/httpapi/web/ai-workspace.js';
+import {artifactCard,aiPresets,aiTimeline,groupAIProviders,uploadCard,messageUploadCard} from '../internal/httpapi/web/ai-workspace.js';
+
+test('receipts anchor approvals and files to their own tool call across later messages',()=>{
+ const msg=(id,role,content)=>({id,role,content,task_id:'parent',created_at:'2026-12-14'});
+ const messages=[msg('request','user','开始'),msg('proposal','tool','propose_change\n{"task_id":"child"}'),msg('file','tool','generate_excel\n{"task_id":"parent","id":"doc"}'),msg('query','tool','query_system\n{"id":"child"}'),msg('next','user','继续')];
+ for(const status of ['awaiting_confirmation','completed']){
+  const tasks=[{id:'child',kind:'operation',status,parent_task_id:'parent'},{id:'parent',kind:'chat',status:'running'}];
+  const timeline=aiTimeline({messages,tasks,artifacts:[{id:'doc',task_id:'parent'}]});
+  assert.deepEqual(timeline.map(e=>e.value.id),['request','parent','proposal','child','file','doc','query','next']);
+ }
+});
 
 test('generated media can only link to authenticated first-party artifact routes',()=>{
  const base={filename:'<script>report.xlsx',size:100,mime:'image/png'};
@@ -13,8 +23,8 @@ test('chat and media providers are configured separately',()=>{
  assert.equal(new Set(aiPresets.map(p=>p.id)).size,aiPresets.length);
  assert.ok(aiPresets.some(p=>p.id==='deepseek'&&p.capability==='chat'));
  assert.ok(aiPresets.some(p=>p.protocol==='anthropic'));
- assert.ok(aiPresets.some(p=>p.id==='wan-video'&&p.protocol==='dashscope'&&p.capability==='video'));
- assert.ok(!aiPresets.some(p=>p.capability==='video'&&p.url.includes('openai.com')));
+ assert.ok(aiPresets.some(p=>p.id==='wan-image'&&p.protocol==='dashscope'&&p.capability==='image'));
+ assert.deepEqual([...new Set(aiPresets.map(p=>p.capability))].sort(),['chat','image']);
 });
 
 test('service accounts and discovered models retain their own selection identities',()=>{
@@ -26,4 +36,13 @@ test('service accounts and discovered models retain their own selection identiti
 test('upload links escape labels and reject external destinations',()=>{
  const upload={filename:'<img onerror=bad>.csv',size:10,url:'/api/v1/admin/ai/uploads/12345678-1234-1234-1234-123456789abc'};
  assert.ok(uploadCard(upload).includes('&lt;img onerror=bad&gt;.csv'));assert.equal(uploadCard({...upload,url:'https://elsewhere.invalid/file'}),'');
+});
+
+test('conversation attachments expose reuse only for a matching available file',()=>{
+ const id='12345678-1234-1234-1234-123456789abc', file={id,filename:'a&b.csv',size:22,url:'/api/v1/admin/ai/uploads/'+id};
+ assert.ok(messageUploadCard(file).includes('data-ai-reuse-upload="'+id+'"'));
+ assert.ok(messageUploadCard({...file,url:''}).includes('已过期'));
+ assert.ok(!messageUploadCard({...file,url:''}).includes('<button'));
+ assert.equal(messageUploadCard({...file,id:'wrong'}),'');
+ assert.equal(messageUploadCard({...file,url:'https://elsewhere.invalid'}),'');
 });

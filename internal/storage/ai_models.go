@@ -3,6 +3,8 @@ package storage
 import (
 	"encoding/json"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 // AI state is local to this merchant instance. Credentials and artifact bytes
@@ -42,31 +44,36 @@ type AIMessage struct {
 }
 
 type AITask struct {
-	Model               string          `gorm:"type:varchar(150);not null;default:''"`
-	SourceConnectionID  string          `gorm:"type:char(36);not null;default:'';index"`
-	CancelRequested     bool            `gorm:"not null;default:false"`
-	Steering            json.RawMessage `gorm:"type:json"`
-	ID                  string          `gorm:"type:char(36);primaryKey"`
-	OwnerID             string          `gorm:"type:char(36);not null;index"`
-	ConversationID      string          `gorm:"type:char(36);not null;index"`
-	ProviderID          string          `gorm:"type:char(36);not null"`
-	ProviderFingerprint string          `gorm:"type:char(64);not null;default:''"`
-	RequestKey          string          `gorm:"type:varchar(100);not null;uniqueIndex"`
-	Kind                string          `gorm:"type:varchar(24);not null"`
-	Title               string          `gorm:"type:varchar(160);not null"`
-	Action              string          `gorm:"type:varchar(80);not null"`
-	Input               json.RawMessage `gorm:"type:json;not null"`
-	Result              json.RawMessage `gorm:"type:json;not null"`
-	Status              string          `gorm:"type:varchar(32);not null;index"`
-	ReadOnly            bool            `gorm:"not null"`
-	Error               string          `gorm:"type:varchar(500);not null"`
-	RemoteID            string          `gorm:"type:varchar(200);not null"`
-	Progress            int             `gorm:"not null"`
-	RunID               string          `gorm:"type:char(36);not null"`
-	LeaseUntil          *time.Time      `gorm:"type:datetime(6)"`
-	AvailableAt         time.Time       `gorm:"type:datetime(6);not null;index"`
-	CreatedAt           time.Time       `gorm:"type:datetime(6);not null"`
-	UpdatedAt           time.Time       `gorm:"type:datetime(6);not null"`
+	ToolInFlight         bool            `gorm:"not null;default:false"`
+	AutoApproved         bool            `gorm:"not null;default:false"`
+	ParentTaskID         string          `gorm:"type:char(36);not null;default:'';index"`
+	Checkpoint           []byte          `gorm:"type:mediumblob" json:"-"`
+	AutoApprovalDisabled bool            `gorm:"not null;default:false"`
+	Model                string          `gorm:"type:varchar(150);not null;default:''"`
+	SourceConnectionID   string          `gorm:"type:char(36);not null;default:'';index"`
+	CancelRequested      bool            `gorm:"not null;default:false"`
+	Steering             json.RawMessage `gorm:"type:json"`
+	ID                   string          `gorm:"type:char(36);primaryKey"`
+	OwnerID              string          `gorm:"type:char(36);not null;index"`
+	ConversationID       string          `gorm:"type:char(36);not null;index"`
+	ProviderID           string          `gorm:"type:char(36);not null"`
+	ProviderFingerprint  string          `gorm:"type:char(64);not null;default:''"`
+	RequestKey           string          `gorm:"type:varchar(100);not null;uniqueIndex"`
+	Kind                 string          `gorm:"type:varchar(24);not null"`
+	Title                string          `gorm:"type:varchar(160);not null"`
+	Action               string          `gorm:"type:varchar(80);not null"`
+	Input                json.RawMessage `gorm:"type:json;not null"`
+	Result               json.RawMessage `gorm:"type:json;not null"`
+	Status               string          `gorm:"type:varchar(32);not null;index"`
+	ReadOnly             bool            `gorm:"not null"`
+	Error                string          `gorm:"type:varchar(500);not null"`
+	RemoteID             string          `gorm:"type:varchar(200);not null"`
+	Progress             int             `gorm:"not null"`
+	RunID                string          `gorm:"type:char(36);not null"`
+	LeaseUntil           *time.Time      `gorm:"type:datetime(6)"`
+	AvailableAt          time.Time       `gorm:"type:datetime(6);not null;index"`
+	CreatedAt            time.Time       `gorm:"type:datetime(6);not null"`
+	UpdatedAt            time.Time       `gorm:"type:datetime(6);not null"`
 }
 
 type AIArtifact struct {
@@ -119,4 +126,21 @@ type AIMCPConnection struct {
 	CreatedAt      time.Time  `gorm:"type:datetime(6);not null"`
 	ExpiresAt      *time.Time `gorm:"type:datetime(6)"`
 	RevokedAt      *time.Time `gorm:"type:datetime(6)"`
+}
+
+// retireAIVideo preserves receipts and completed artifacts from earlier versions.
+// A task that may have reached its provider requires manual reconciliation.
+func retireAIVideo(tx *gorm.DB) error {
+	if err := tx.Model(&AIProvider{}).Where("capability = ? AND enabled = ?", "video", true).Update("enabled", false).Error; err != nil {
+		return err
+	}
+	// Plans store approved tools structurally. A mention in free text is harmless.
+	const retired = "(kind = 'video' OR (kind = 'plan' AND JSON_CONTAINS(input, JSON_OBJECT('tool', 'generate_video'), '$.plan.steps')))"
+	active := []string{"awaiting_confirmation", "queued", "running", "submitted"}
+	if err := tx.Model(&AITask{}).Where(retired).Where("status IN ? AND (remote_id <> '' OR status IN ?)", active, []string{"running", "submitted"}).
+		Updates(map[string]any{"status": "unknown", "lease_until": nil, "error": "视频生成已停用，请核对已执行的步骤及原服务商记录"}).Error; err != nil {
+		return err
+	}
+	return tx.Model(&AITask{}).Where(retired).Where("status IN ?", []string{"awaiting_confirmation", "queued"}).
+		Updates(map[string]any{"status": "cancelled", "lease_until": nil, "error": "视频生成已停用，此任务已取消"}).Error
 }

@@ -45,7 +45,7 @@ func (s *Service) RefreshAIModels(ctx context.Context, p Principal, id string) (
 	}
 	var row storage.AIProvider
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&row, "id = ?", id).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&row, "id = ? AND capability IN ?", id, []string{"chat", "image"}).Error; err != nil {
 			return err
 		}
 		key, err := s.vault.Open(row.Secret, "ai-provider:"+row.ID)

@@ -32,3 +32,17 @@ func TestAIToolSchemasAndReadOnlyBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestAISalesNumbersKeepExcelPrecision(t *testing.T) {
+	for _, tc := range []struct {
+		input int64
+		want  any
+	}{
+		{0, float64(0)}, {999999999999999, float64(999999999999999)}, {-999999999999999, float64(-999999999999999)},
+		{1000000000000001, "1000000000000001"}, {-1000000000000001, "-1000000000000001"},
+	} {
+		if got := aiSalesNumber(tc.input); got != tc.want {
+			t.Errorf("%d exported as %v (%T), want %v", tc.input, got, got, tc.want)
+		}
+	}
+}

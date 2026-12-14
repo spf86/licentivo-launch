@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,9 +28,11 @@ func aiUploadView(v storage.AIUpload) AIUploadView {
 }
 
 type aiTurn struct {
-	Content string   `json:"content"`
-	Files   []string `json:"files,omitempty"`
-	Plan    *AIPlan  `json:"plan,omitempty"`
+	GrantStarted int64    `json:"grant_started,omitempty"`
+	AutoApprove  []string `json:"auto_approve,omitempty"`
+	Content      string   `json:"content"`
+	Files        []string `json:"files,omitempty"`
+	Plan         *AIPlan  `json:"plan,omitempty"`
 }
 
 func (s *Service) SaveAIUpload(ctx context.Context, p Principal, name string, data []byte) (AIUploadView, error) {
@@ -119,16 +122,17 @@ func (s *Service) DiscardAIUpload(ctx context.Context, p Principal, id string) e
 	if !p.IsAdmin() {
 		return ErrForbidden
 	}
-	var row storage.AIUpload
-	if err := s.db.WithContext(ctx).First(&row, "id = ? AND owner_id = ? AND conversation_id = ?", id, p.User.ID, "").Error; err != nil {
-		return databaseError(err)
+	if !integrationUUIDPattern.MatchString(id) {
+		return ErrNotFound
 	}
-	if err := s.db.WithContext(ctx).Delete(&row).Error; err != nil {
+	result := s.db.WithContext(ctx).Where("id = ? AND owner_id = ? AND conversation_id = ?", id, p.User.ID, "").Delete(&storage.AIUpload{})
+	if result.Error != nil {
 		return ErrStorage
 	}
-	if row.Path == row.ID+".bin" && integrationUUIDPattern.MatchString(row.ID) {
-		_ = os.Remove(filepath.Join(s.uploadDir, "ai-uploads", row.Path))
+	if result.RowsAffected == 0 {
+		return ErrNotFound
 	}
+	_ = os.Remove(filepath.Join(s.uploadDir, "ai-uploads", id+".bin"))
 	return nil
 }
 func (s *Service) aiBindUploads(tx *gorm.DB, p Principal, conversation string, ids []string) ([]AIUploadView, error) {
@@ -141,6 +145,9 @@ func (s *Service) aiBindUploads(tx *gorm.DB, p Principal, conversation string, i
 		seen[id] = true
 		var row storage.AIUpload
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&row, "id = ? AND owner_id = ? AND expires_at > ? AND (conversation_id = ? OR conversation_id = ?)", id, p.User.ID, now(), "", conversation).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, problem(404, "AI_FILE_UNAVAILABLE", "附件已过期或不属于当前会话，请重新上传")
+			}
 			return nil, databaseError(err)
 		}
 		if row.ConversationID == "" {

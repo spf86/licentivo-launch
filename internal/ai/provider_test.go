@@ -95,33 +95,61 @@ func TestModelDiscoveryAndMultimodalProtocols(t *testing.T) {
 	}
 }
 
-func TestMediaAndSafeErrors(t *testing.T) {
-	p := Provider{Protocol: "dashscope", Capability: "video", BaseURL: "https://dashscope.aliyuncs.com/api/v1", Model: "video-model", Key: "secret"}
-	c := fakeClient(func(r *http.Request) string {
-		if r.Header.Get("X-DashScope-Async") != "enable" {
-			t.Fatal("missing async header")
+func TestImageProtocolAndDownloadRetry(t *testing.T) {
+	p := Provider{Protocol: "dashscope", Capability: "image", BaseURL: "https://api.example.com/v1", Model: "image-model", Key: "private-test-key"}
+	const signedURL = "https://cdn.example.com/image.png?token=fixture"
+	var creates, downloads int
+	c := &Client{HTTP: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		switch r.Method {
+		case http.MethodPost:
+			creates++
+			if !strings.HasSuffix(r.URL.Path, "/image-generation/generation") || r.Header.Get("Authorization") != "Bearer "+p.Key || r.Header.Get("X-DashScope-Async") != "" {
+				t.Fatal("unexpected image request")
+			}
+			response := `{"output":{"choices":[{"message":{"content":[{"image":"` + signedURL + `"}]}}]}}`
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(response))}, nil
+		case http.MethodGet:
+			downloads++
+			if r.URL.String() != signedURL || r.Header.Get("Authorization") != "" {
+				t.Fatal("invalid signed image download")
+			}
+			if downloads == 1 {
+				return &http.Response{StatusCode: 503, Body: http.NoBody}, nil
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("image bytes"))}, nil
+		default:
+			t.Fatal("unexpected method")
+			return nil, nil
 		}
-		return `{"output":{"task_id":"remote-1","task_status":"PENDING"}}`
-	})
-	v, err := c.Video(context.Background(), p, "", "prompt", "", 5)
-	if err != nil || v.ID != "remote-1" {
-		t.Fatal(v, err)
-	}
-	c = fakeClient(func(r *http.Request) string {
-		if r.Header.Get("Authorization") != "" {
-			t.Fatal("credential leaked to media URL")
-		}
-		return "media"
-	})
-	if _, err = c.FetchMedia(context.Background(), "https://cdn.example.com/video.mp4?token=abc", 100); err != nil {
-		t.Fatal(err)
-	}
-	c = &Client{HTTP: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader("secret"))}, nil
 	})}}
-	_, err = c.Video(context.Background(), p, "", "prompt", "", 5)
-	if err == nil || strings.Contains(err.Error(), "secret") {
-		t.Fatal("upstream error leaked", err)
+	data, url, err := c.Image(context.Background(), p, "prompt", "")
+	if err != nil || len(data) != 0 || url != signedURL {
+		t.Fatalf("image response: %s %v", url, err)
+	}
+	data, err = c.FetchMedia(context.Background(), url, 100)
+	if err != nil || string(data) != "image bytes" || creates != 1 || downloads != 2 {
+		t.Fatalf("image download: %v, submissions %d, downloads %d", err, creates, downloads)
+	}
+}
+
+func TestImageRejectionAndSafeErrors(t *testing.T) {
+	calls := 0
+	c := &Client{HTTP: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader("upstream-secret"))}, nil
+	})}}
+	p := Provider{Protocol: "dashscope", Capability: "video", BaseURL: "https://api.example.com/v1", Model: "old"}
+	if _, err := c.Models(context.Background(), p); err == nil || calls != 0 {
+		t.Fatal("removed capability accepted")
+	}
+	p.Capability = "image"
+	_, _, err := c.Image(context.Background(), p, "prompt", "")
+	if err == nil || strings.Contains(err.Error(), "upstream-secret") || calls != 1 {
+		t.Fatal("unexpected generation failure", err, calls)
+	}
+	_, err = c.FetchMedia(context.Background(), "https://cdn.example.com/image", 100)
+	if err == nil || strings.Contains(err.Error(), "upstream-secret") || calls != 2 {
+		t.Fatal("unexpected download failure", err, calls)
 	}
 }
 
