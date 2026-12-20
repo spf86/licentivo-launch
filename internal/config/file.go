@@ -30,7 +30,8 @@ func DefaultPath(root string) (string, error) {
 var yamlKeys = map[string]string{
 	"environment": "LAUNCH_ENV", "http_addr": "LAUNCH_HTTP_ADDR",
 	"https_addr": "LAUNCH_HTTPS_ADDR", "public_url": "LAUNCH_PUBLIC_URL",
-	"database_dsn": "LAUNCH_DATABASE_DSN", "master_key": "LAUNCH_MASTER_KEY",
+	"database_dsn": "LAUNCH_DATABASE_DSN", "database_max_open_conns": "LAUNCH_DB_MAX_OPEN_CONNS",
+	"master_key": "LAUNCH_MASTER_KEY", "trusted_proxies": "LAUNCH_TRUSTED_PROXIES",
 	"admin_email": "LAUNCH_ADMIN_EMAIL", "admin_password": "LAUNCH_ADMIN_PASSWORD",
 	"upload_dir": "LAUNCH_UPLOAD_DIR", "backup_passphrase": "LAUNCH_BACKUP_PASSPHRASE",
 }

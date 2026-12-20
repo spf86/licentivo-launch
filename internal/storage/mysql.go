@@ -4,12 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
 	gormmysql "gorm.io/driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	"gorm.io/gorm/schema"
 )
 
 var (
@@ -42,6 +45,13 @@ func mysqlConfiguration(dsn string) (*mysql.Config, error) {
 }
 
 func Open(dsn string) (*gorm.DB, error) {
+	return OpenWithPool(dsn, 25)
+}
+
+func OpenWithPool(dsn string, maxOpen int) (*gorm.DB, error) {
+	if maxOpen < 4 {
+		maxOpen = 25
+	}
 	cfg, err := mysqlConfiguration(dsn)
 	if err != nil {
 		return nil, err
@@ -51,8 +61,15 @@ func Open(dsn string) (*gorm.DB, error) {
 		return nil, errors.New("invalid MySQL connection configuration")
 	}
 	db := sql.OpenDB(connector)
-	db.SetMaxOpenConns(10)
-	db.SetMaxIdleConns(5)
+	db.SetMaxOpenConns(maxOpen)
+	idle := maxOpen / 2
+	if idle < 5 {
+		idle = 5
+	}
+	if idle > maxOpen {
+		idle = maxOpen
+	}
+	db.SetMaxIdleConns(idle)
 	db.SetConnMaxLifetime(3 * time.Minute)
 	orm, err := gorm.Open(gormmysql.New(gormmysql.Config{Conn: db, SkipInitializeWithVersion: true}), &gorm.Config{
 		Logger:               logger.Default.LogMode(logger.Silent),
@@ -63,6 +80,32 @@ func Open(dsn string) (*gorm.DB, error) {
 		return nil, ErrUnavailable
 	}
 	return orm, nil
+}
+
+var (
+	requiredTablesOnce sync.Once
+	requiredTablesList []string
+)
+
+func requiredTables() []string {
+	requiredTablesOnce.Do(func() {
+		namer := schema.NamingStrategy{}
+		cache := &sync.Map{}
+		all := models()
+		names := make([]string, 0, len(all))
+		for _, model := range all {
+			if tabler, ok := model.(schema.Tabler); ok {
+				names = append(names, strings.ToLower(tabler.TableName()))
+				continue
+			}
+			parsed, err := schema.Parse(model, cache, namer)
+			if err == nil && parsed.Table != "" {
+				names = append(names, strings.ToLower(parsed.Table))
+			}
+		}
+		requiredTablesList = names
+	})
+	return requiredTablesList
 }
 
 func Ready(ctx context.Context, db *gorm.DB) error {
@@ -76,8 +119,16 @@ func Ready(ctx context.Context, db *gorm.DB) error {
 	if err := pool.PingContext(ctx); err != nil {
 		return ErrUnavailable
 	}
-	for _, model := range models() {
-		if !db.WithContext(ctx).Migrator().HasTable(model) {
+	existing, err := db.WithContext(ctx).Migrator().GetTables()
+	if err != nil {
+		return ErrUnavailable
+	}
+	present := make(map[string]struct{}, len(existing))
+	for _, table := range existing {
+		present[strings.ToLower(table)] = struct{}{}
+	}
+	for _, required := range requiredTables() {
+		if _, ok := present[required]; !ok {
 			return ErrSchema
 		}
 	}

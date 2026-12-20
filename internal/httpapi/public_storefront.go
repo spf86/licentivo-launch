@@ -20,6 +20,7 @@ type publicPlan struct {
 	Name, Summary, Price, Term, BuyURL string
 	Highlights                         []string
 	CanBuy                             bool
+	Featured                           bool
 }
 type publicDocument struct{ Key, Title, Body, URL string }
 type publicPageView struct {
@@ -79,7 +80,16 @@ func productDocuments(site app.SiteView, locale, slug string) []publicDocument {
 	return out
 }
 
-func publicPrice(plan app.PlanView) (int64, string) {
+func publicPlanCard(slug string, plan app.PlanView) publicPlan {
+	_, price, periods := publicPrice(plan)
+	return publicPlan{
+		Name: plan.Name, Summary: plan.Summary, Price: price, Highlights: plan.Highlights,
+		CanBuy: plan.AllowPurchase && !plan.PreviewOnly, Featured: plan.Featured,
+		BuyURL: fmt.Sprintf("/#/checkout/%s/%s/%d", slug, plan.VersionID, periods),
+	}
+}
+
+func publicPrice(plan app.PlanView) (int64, string, uint64) {
 	amount := plan.AmountMinor
 	periods := uint64(1)
 	for _, option := range plan.PurchaseOptions {
@@ -110,7 +120,7 @@ func publicPrice(plan app.PlanView) (int64, string) {
 	} else if plan.TermUnit != nil && plan.TermCount != nil {
 		term = fmt.Sprintf("%d %s", periods*uint64(*plan.TermCount), *plan.TermUnit)
 	}
-	return amount, price + " / " + term
+	return amount, price + " / " + term, periods
 }
 
 func (a *application) registerPublicStorefront(mux *http.ServeMux) {
@@ -226,8 +236,7 @@ func (a *application) publicStorefront(w http.ResponseWriter, r *http.Request) {
 			view.DocHeadings = app.DocumentHeadings(view.DocumentBody)
 		}
 		for _, plan := range site.Plans {
-			_, price := publicPrice(plan)
-			view.Plans = append(view.Plans, publicPlan{Name: plan.Name, Summary: plan.Summary, Price: price, Highlights: plan.Highlights, CanBuy: plan.AllowPurchase && !plan.PreviewOnly, BuyURL: "/#/checkout/" + site.Product.Slug + "/" + plan.VersionID})
+			view.Plans = append(view.Plans, publicPlanCard(site.Product.Slug, plan))
 		}
 	}
 	// Only advertise translations whose actual public content is ready.
@@ -258,7 +267,7 @@ func (a *application) publicStorefront(w http.ResponseWriter, r *http.Request) {
 		offers := []map[string]any{}
 		for _, plan := range site.Plans {
 			if plan.AllowPurchase && !plan.PreviewOnly {
-				amount, _ := publicPrice(plan)
+				amount, _, _ := publicPrice(plan)
 				offers = append(offers, map[string]any{"@type": "Offer", "name": plan.Name, "priceCurrency": plan.Currency, "price": publicAmount(amount, plan.Currency), "url": view.SEO.Canonical})
 			}
 		}

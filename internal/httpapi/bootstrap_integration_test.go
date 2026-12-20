@@ -44,6 +44,9 @@ func TestInitialAdministratorMustChangePasswordBeforeAdministration(t *testing.T
 	if created, err := service.EnsureInitialAdministrator(ctx, "not-an-email", "tiny"); err == nil || created {
 		t.Fatal("invalid initial credentials accepted")
 	}
+	if created, err := service.EnsureInitialAdministrator(ctx, "owner@example.com", "tiny"); err == nil || created {
+		t.Fatal("a short operator-supplied password must still satisfy the normal policy")
+	}
 	var wg sync.WaitGroup
 	results, failures := make(chan bool, 2), make(chan error, 2)
 	for range 2 {

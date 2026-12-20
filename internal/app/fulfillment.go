@@ -137,10 +137,17 @@ func (s *Service) processOutstandingPayments(ctx context.Context) error {
 	return nil
 }
 
+func (s *Service) pruneExpiredAuthRecords(ctx context.Context) {
+	cutoff := now().Add(-7 * 24 * time.Hour)
+	_ = s.db.WithContext(ctx).Where("expires_at <= ?", cutoff).Limit(200).Delete(&storage.Session{}).Error
+	_ = s.db.WithContext(ctx).Where("expires_at <= ?", cutoff).Limit(200).Delete(&storage.EmailCredential{}).Error
+}
+
 func (s *Service) RunCommerce(ctx context.Context) {
 	timer := time.NewTicker(2 * time.Second)
 	defer timer.Stop()
 	lastHeartbeat := time.Time{}
+	lastPrune := time.Time{}
 	for {
 		select {
 		case <-ctx.Done():
@@ -151,6 +158,10 @@ func (s *Service) RunCommerce(ctx context.Context) {
 			at := now()
 			_ = s.db.WithContext(ctx).Model(&storage.RuntimeStatus{}).Where("id = ?", 1).Updates(map[string]any{"commerce_heartbeat": at, "updated_at": at}).Error
 			lastHeartbeat = at
+		}
+		if lastPrune.IsZero() || now().Sub(lastPrune) >= 10*time.Minute {
+			s.pruneExpiredAuthRecords(ctx)
+			lastPrune = now()
 		}
 		// Identity invalidation remains safe while financial recovery is under review.
 		for i := 0; i < 10; i++ {

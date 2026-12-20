@@ -2,9 +2,9 @@
 
 Launch 记录购买和续费；客户使用应用时，Licentivo 与其 SDK 检查功能权限和设备限制。
 
-[Launch Server 0.3.12-beta](https://github.com/spf86/licentivo-launch/releases/tag/v0.3.12-beta) · [Launch SDK 0.1.10](https://github.com/spf86/licentivo-launch-sdk/releases/tag/v0.1.10) · Licentivo SDK 0.11.9. 开启正式销售前，请在自己的沙盒环境验证付款和应用访问权限。
+[Launch Server 0.3.13-beta](https://github.com/spf86/licentivo-launch/releases/tag/v0.3.13-beta) · [Launch SDK 0.1.10](https://github.com/spf86/licentivo-launch-sdk/releases/tag/v0.1.10) · Licentivo SDK 0.11.9. 开启正式销售前，请在自己的沙盒环境验证付款和应用访问权限。
 
-本文描述当前源码的账号身份交换协议。版本基线为 Launch 服务端 `0.3.12-beta`、Launch SDK `0.1.10`、内置官方 SDK `0.11.9`；不能与仅支持长期许可证密钥的旧服务端混用。必需接口、设备信息对应的服务端/数据库要求、旧版本迁移和发布证据边界统一见[版本兼容性指南](sdk-compatibility.md)。公开 Release 已存在，但其存在不能证明尚未提交的本地修订已进入发行包。
+本文描述当前源码的账号身份交换协议。版本基线为 Launch 服务端 `0.3.13-beta`、Launch SDK `0.1.10`、内置官方 SDK `0.11.9`；不能与仅支持长期许可证密钥的旧服务端混用。必需接口、设备信息对应的服务端/数据库要求、旧版本迁移和发布证据边界统一见[版本兼容性指南](sdk-compatibility.md)。公开 Release 已存在，但其存在不能证明尚未提交的本地修订已进入发行包。
 
 ## 职责
 

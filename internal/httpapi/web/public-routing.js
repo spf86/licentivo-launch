@@ -27,6 +27,9 @@ export function publicRouteURL(parts,locale='zh-CN'){
  }
  return null;
 }
+export function checkoutPath(productSlug,versionID,periods){
+ return ["checkout",encodeURIComponent(productSlug),versionID,periods].join("/");
+}
 export function storefrontURL(parts,locale){
  const preview=new URLSearchParams(location.search).get('preview')==='sandbox'?'?preview=sandbox':'';
  const canonical=publicRouteURL(parts,locale);

@@ -4,7 +4,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"net"
+	"net/netip"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"licentivo-launch/internal/origin"
@@ -12,26 +14,43 @@ import (
 
 // Config is deliberately not serializable: it contains database credentials.
 type Config struct {
-	Environment   string
-	HTTPAddr      string
-	HTTPSAddr     string
-	PublicURL     string
-	DatabaseDSN   string
-	MasterKey     []byte
-	AdminEmail    string
-	AdminPassword string
-	UploadDir     string
+	Environment          string
+	HTTPAddr             string
+	HTTPSAddr            string
+	PublicURL            string
+	DatabaseDSN          string
+	DatabaseMaxOpenConns int
+	MasterKey            []byte
+	TrustedProxies       []netip.Prefix
+	AdminEmail           string
+	AdminPassword        string
+	UploadDir            string
 }
 
 func Load(getenv func(string) string) (Config, error) {
 	c := Config{
-		Environment:   value(getenv("LAUNCH_ENV"), "development"),
-		HTTPAddr:      value(getenv("LAUNCH_HTTP_ADDR"), "127.0.0.1:8080"),
-		HTTPSAddr:     strings.TrimSpace(getenv("LAUNCH_HTTPS_ADDR")),
-		PublicURL:     value(getenv("LAUNCH_PUBLIC_URL"), "http://localhost:8080"),
-		DatabaseDSN:   getenv("LAUNCH_DATABASE_DSN"),
-		AdminEmail:    getenv("LAUNCH_ADMIN_EMAIL"),
-		AdminPassword: getenv("LAUNCH_ADMIN_PASSWORD"),
+		Environment:          value(getenv("LAUNCH_ENV"), "development"),
+		HTTPAddr:             value(getenv("LAUNCH_HTTP_ADDR"), "127.0.0.1:8080"),
+		HTTPSAddr:            strings.TrimSpace(getenv("LAUNCH_HTTPS_ADDR")),
+		PublicURL:            value(getenv("LAUNCH_PUBLIC_URL"), "http://localhost:8080"),
+		DatabaseDSN:          getenv("LAUNCH_DATABASE_DSN"),
+		DatabaseMaxOpenConns: 25,
+		AdminEmail:           getenv("LAUNCH_ADMIN_EMAIL"),
+		AdminPassword:        getenv("LAUNCH_ADMIN_PASSWORD"),
+	}
+	if rawPool := strings.TrimSpace(getenv("LAUNCH_DB_MAX_OPEN_CONNS")); rawPool != "" {
+		pool, err := strconv.Atoi(rawPool)
+		if err != nil || pool < 4 || pool > 256 {
+			return c, errors.New("LAUNCH_DB_MAX_OPEN_CONNS must be an integer between 4 and 256")
+		}
+		c.DatabaseMaxOpenConns = pool
+	}
+	if rawProxies := strings.TrimSpace(getenv("LAUNCH_TRUSTED_PROXIES")); rawProxies != "" {
+		proxies, err := parseTrustedProxies(rawProxies)
+		if err != nil {
+			return c, err
+		}
+		c.TrustedProxies = proxies
 	}
 	uploadDir, err := filepath.Abs(value(getenv("LAUNCH_UPLOAD_DIR"), filepath.Join(".local", "uploads")))
 	if err != nil {
@@ -78,4 +97,30 @@ func value(s, fallback string) string {
 		return fallback
 	}
 	return s
+}
+
+func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	parts := strings.Split(raw, ",")
+	out := make([]netip.Prefix, 0, len(parts))
+	for _, part := range parts {
+		item := strings.TrimSpace(part)
+		if item == "" {
+			continue
+		}
+		if strings.Contains(item, "/") {
+			prefix, err := netip.ParsePrefix(item)
+			if err != nil {
+				return nil, errors.New("LAUNCH_TRUSTED_PROXIES must be a comma-separated list of IP addresses or CIDR ranges")
+			}
+			out = append(out, prefix.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(item)
+		if err != nil {
+			return nil, errors.New("LAUNCH_TRUSTED_PROXIES must be a comma-separated list of IP addresses or CIDR ranges")
+		}
+		addr = addr.Unmap()
+		out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return out, nil
 }

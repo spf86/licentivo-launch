@@ -302,6 +302,19 @@ func TestApplicationFlows(t *testing.T) {
 	if documentImage.ContentType != "image/png" || documentImage.SizeBytes != uint64(len(png)) || !strings.HasPrefix(documentImage.URL, "/api/v1/product-document-images/") {
 		t.Fatalf("uploaded document image not returned correctly: %+v", documentImage)
 	}
+	// Screenshot captions use the same Unicode character limit as the editor.
+	withScreenshot := savedProduct
+	caption := strings.Repeat("图📷", 80)
+	withScreenshot.Content.Screenshots = []app.ProductScreenshot{{URL: documentImage.URL, Alt: caption}}
+	updated := a.request("PUT", "/api/v1/admin/product", withScreenshot, admin)
+	a.expect(updated, 200)
+	if shots := data[app.ProductView](t, updated).Content.Screenshots; len(shots) != 1 || shots[0].Alt != caption {
+		t.Fatal("valid screenshot caption truncated")
+	}
+	withScreenshot.Content.Screenshots[0].Alt += "字"
+	a.expect(a.request("PUT", "/api/v1/admin/product", withScreenshot, admin), 400)
+	// Later fixtures clone this product. Its uploaded images belong only to this ID.
+	a.expect(a.request("PUT", "/api/v1/admin/product", savedProduct, admin), 200)
 	servedImage := a.request("GET", documentImage.URL, nil, nil)
 	a.expect(servedImage, 200)
 	if !bytes.Equal(servedImage.Body.Bytes(), png) || !strings.Contains(servedImage.Header().Get("Content-Disposition"), "inline") || servedImage.Header().Get("X-Content-Type-Options") != "nosniff" {

@@ -82,3 +82,30 @@ func TestPublicOriginNormalizesBrowserOrigin(t *testing.T) {
 		})
 	}
 }
+
+func TestTrustedProxiesAndDatabasePoolBounds(t *testing.T) {
+	cfg, err := Load(func(key string) string {
+		switch key {
+		case "LAUNCH_TRUSTED_PROXIES":
+			return "127.0.0.1, ::1, 10.0.0.0/8"
+		case "LAUNCH_DB_MAX_OPEN_CONNS":
+			return "40"
+		default:
+			return ""
+		}
+	})
+	if err != nil || len(cfg.TrustedProxies) != 3 || cfg.DatabaseMaxOpenConns != 40 {
+		t.Fatalf("unexpected proxy/pool config: %+v, %v", cfg, err)
+	}
+	for _, invalid := range []map[string]string{
+		{"LAUNCH_TRUSTED_PROXIES": "private-sentinel-host"},
+		{"LAUNCH_TRUSTED_PROXIES": "10.0.0.0/99"},
+		{"LAUNCH_DB_MAX_OPEN_CONNS": "1"},
+		{"LAUNCH_DB_MAX_OPEN_CONNS": "500"},
+	} {
+		_, err := Load(func(key string) string { return invalid[key] })
+		if err == nil || strings.Contains(err.Error(), "private-sentinel") {
+			t.Fatalf("invalid proxy/pool option accepted or leaked input: %v", err)
+		}
+	}
+}

@@ -5,8 +5,12 @@ http_addr: "127.0.0.1:18080"
 https_addr: ""
 public_url: "http://localhost:18080"
 database_dsn: "launch:REPLACE_WITH_DATABASE_PASSWORD@tcp(127.0.0.1:3306)/launch"
+database_max_open_conns: "25"
 master_key: "REPLACE_WITH_OUTPUT_OF_LAUNCH_KEYGEN"
 upload_dir: ".local/uploads"
+# Optional comma-separated reverse-proxy IPs or CIDRs (e.g. "127.0.0.1,::1")
+# allowed to supply client IPs via X-Forwarded-For / X-Real-IP for rate limiting.
+trusted_proxies: ""
 # Optional initial administrator overrides; set before the first `serve`.
 # Empty values fall back to admin@example.com / LaunchAdmin123!.
 # Nonempty LAUNCH_ADMIN_EMAIL / LAUNCH_ADMIN_PASSWORD process values win.

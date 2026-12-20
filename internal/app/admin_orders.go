@@ -9,6 +9,7 @@ import (
 )
 
 type AdminOrderQuery struct {
+	IdempotencyKey             string // Exact match for customer checkout recovery only.
 	Query, Status, Environment string
 	NeedsReview                bool
 	Limit, Offset              int

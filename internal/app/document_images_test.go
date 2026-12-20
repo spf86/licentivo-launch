@@ -37,3 +37,23 @@ func TestProductDocumentImageView(t *testing.T) {
 		t.Fatalf("document image metadata was not exposed correctly: %+v", view)
 	}
 }
+
+func TestParseProductDocumentImagePathRejectsUntrustedPaths(t *testing.T) {
+	validID := "12345678-1234-4123-8123-123456789abc"
+	if got, ok := parseProductDocumentImagePath("/api/v1/product-document-images/" + validID); !ok || got != validID {
+		t.Fatalf("valid document image path rejected: %q, %v", got, ok)
+	}
+	for _, raw := range []string{
+		"",
+		"upload:123456",
+		"https://cdn.example.com/screen.png",
+		"/api/v1/product-document-images/../secret",
+		"/api/v1/product-document-images/id?query=1",
+		"/api/v1/product-document-images/id#hash",
+		"/api/v1/product-document-images/" + strings.Repeat("a", 65),
+	} {
+		if _, ok := parseProductDocumentImagePath(raw); ok {
+			t.Fatalf("untrusted screenshot path was accepted: %q", raw)
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -70,7 +71,13 @@ func (s *Service) queueMailRecord(tx *gorm.DB, message queuedMail, priority int)
 func (s *Service) RunMail(ctx context.Context) {
 	// Scan independently: a large, low-priority scan must not hold up the
 	// existing authentication mail sender.
-	go s.RunExpiryReminderWorker(ctx)
+	var workers sync.WaitGroup
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		s.RunExpiryReminderWorker(ctx)
+	}()
+	defer workers.Wait()
 	timer := time.NewTicker(time.Second)
 	defer timer.Stop()
 	lastHeartbeat := time.Time{}

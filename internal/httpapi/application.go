@@ -9,6 +9,8 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +23,7 @@ type application struct {
 	service            *app.Service
 	publicURL          func() string
 	forceSecureCookies bool
+	trustedProxies     []netip.Prefix
 	limiter            limiter
 }
 type endpoint func(http.ResponseWriter, *http.Request, app.Principal) (any, error)
@@ -40,18 +43,25 @@ func (l *limiter) allow(key string, max int, period time.Duration) bool {
 		l.items = map[string]window{}
 	}
 	at := time.Now()
-	v := l.items[key]
+	v, exists := l.items[key]
 	if !v.until.After(at) {
 		v = window{until: at.Add(period)}
 	}
-	if len(l.items) >= 10000 {
-		for key, v := range l.items {
-			if !v.until.After(at) {
-				delete(l.items, key)
+	if !exists && len(l.items) >= 10000 {
+		var oldestKey string
+		var oldestUntil time.Time
+		for candidate, entry := range l.items {
+			if !entry.until.After(at) {
+				delete(l.items, candidate)
+				continue
+			}
+			if oldestKey == "" || entry.until.Before(oldestUntil) {
+				oldestKey = candidate
+				oldestUntil = entry.until
 			}
 		}
-		if len(l.items) >= 10000 {
-			return false
+		if len(l.items) >= 10000 && oldestKey != "" {
+			delete(l.items, oldestKey)
 		}
 	}
 	if v.count >= max {
@@ -60,6 +70,58 @@ func (l *limiter) allow(key string, max int, period time.Duration) bool {
 	v.count++
 	l.items[key] = v
 	return true
+}
+
+func (a *application) isTrustedProxy(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	for _, prefix := range a.trustedProxies {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *application) clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil || host == "" {
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	remoteAddr, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+	remoteAddr = remoteAddr.Unmap()
+	if len(a.trustedProxies) == 0 || !a.isTrustedProxy(remoteAddr) {
+		return remoteAddr.String()
+	}
+	headers := r.Header.Values("X-Forwarded-For")
+	for i := len(headers) - 1; i >= 0; i-- {
+		parts := strings.Split(headers[i], ",")
+		for j := len(parts) - 1; j >= 0; j-- {
+			raw := strings.TrimSpace(parts[j])
+			if raw == "" {
+				continue
+			}
+			candidate, err := netip.ParseAddr(raw)
+			if err != nil {
+				return remoteAddr.String()
+			}
+			candidate = candidate.Unmap()
+			if !a.isTrustedProxy(candidate) {
+				return candidate.String()
+			}
+		}
+	}
+	if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
+		if candidate, err := netip.ParseAddr(realIP); err == nil {
+			candidate = candidate.Unmap()
+			if !a.isTrustedProxy(candidate) {
+				return candidate.String()
+			}
+		}
+	}
+	return remoteAddr.String()
 }
 
 func (a *application) route(mux *http.ServeMux, pattern string, authenticated bool, limit int, fn endpoint) {
@@ -79,10 +141,7 @@ func (a *application) route(mux *http.ServeMux, pattern string, authenticated bo
 			}
 		}
 		if limit > 0 {
-			host, _, _ := net.SplitHostPort(r.RemoteAddr)
-			if host == "" {
-				host = r.RemoteAddr
-			}
+			host := a.clientIP(r)
 			if !a.limiter.allow(pattern+"|"+host, limit, time.Minute) {
 				w.Header().Set("Retry-After", "60")
 				apiFail(w, r, &app.Error{Status: 429, Code: "RATE_LIMITED", Message: "操作过于频繁，请稍后重试"})
@@ -181,6 +240,9 @@ func apiFail(w http.ResponseWriter, r *http.Request, err error) {
 	if business.Code == "ENTITLEMENT_PENDING" {
 		w.Header().Set("Retry-After", "3")
 	}
+	if business.RetryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(business.RetryAfter))
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(business.Status)
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": business.Code, "message": business.Message}, "request_id": w.Header().Get("X-Request-ID")})
@@ -211,10 +273,7 @@ func (a *application) register(mux *http.ServeMux) {
 			apiFail(w, r, &app.Error{Status: 503, Code: "DATABASE_REQUIRED", Message: "请先配置数据库和主密钥并重启服务"})
 			return
 		}
-		host, _, _ := net.SplitHostPort(r.RemoteAddr)
-		if host == "" {
-			host = r.RemoteAddr
-		}
+		host := a.clientIP(r)
 		if !a.limiter.allow("product-document-image|"+host, 240, time.Minute) {
 			w.Header().Set("Retry-After", "60")
 			apiFail(w, r, &app.Error{Status: 429, Code: "RATE_LIMITED", Message: "图片请求过于频繁，请稍后重试"})
@@ -250,10 +309,7 @@ func (a *application) register(mux *http.ServeMux) {
 			apiFail(w, r, &app.Error{Status: 503, Code: "DATABASE_REQUIRED", Message: "请先配置数据库和主密钥并重启服务"})
 			return
 		}
-		host, _, _ := net.SplitHostPort(r.RemoteAddr)
-		if host == "" {
-			host = r.RemoteAddr
-		}
+		host := a.clientIP(r)
 		if !a.limiter.allow("product-download|"+host, 120, time.Minute) {
 			w.Header().Set("Retry-After", "60")
 			apiFail(w, r, &app.Error{Status: 429, Code: "RATE_LIMITED", Message: "下载请求过于频繁，请稍后重试"})
@@ -396,7 +452,7 @@ func (a *application) register(mux *http.ServeMux) {
 			return nil, err
 		}
 		q := r.URL.Query()
-		return a.service.SearchOrders(r.Context(), p, app.AdminOrderQuery{Query: q.Get("q"), Status: q.Get("status"), Environment: q.Get("environment"), Limit: limit, Offset: offset})
+		return a.service.SearchOrders(r.Context(), p, app.AdminOrderQuery{IdempotencyKey: q.Get("idempotency_key"), Query: q.Get("q"), Status: q.Get("status"), Environment: q.Get("environment"), Limit: limit, Offset: offset})
 	})
 	a.route(mux, "GET /api/v1/admin/dashboard", true, 0, func(w http.ResponseWriter, r *http.Request, p app.Principal) (any, error) {
 		return a.service.Dashboard(r.Context(), p)

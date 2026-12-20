@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import test from 'node:test';
 import {interfaceLanguages,interfaceLanguage,prepareInterfaceLocale,interfaceText} from '../internal/httpapi/web/interface-locale.js';
-import {changePublicLanguage,migratePublicHash,storefrontURL} from '../internal/httpapi/web/public-routing.js';
+import {changePublicLanguage,checkoutPath,migratePublicHash,routeParts,storefrontURL} from '../internal/httpapi/web/public-routing.js';
 
 const directory=new URL('../internal/httpapi/web/interface-locales/',import.meta.url);
 const markers=value=>[...value.matchAll(/\{(?:\d+|[a-z_]+)\}/g)].map(match=>match[0]).sort();
@@ -15,7 +15,7 @@ globalThis.fetch=async url=>{
 
 test('functional interface catalogs cover fourteen languages and retain placeholders',async()=>{
  assert.equal(interfaceLanguages.length,14);
- const required=['初始化代码','查看授权交付','受保护功能名','授权连接编号','商家内容暂时显示原文。','{count} 个月'];
+ const required=['初始化代码','查看授权交付','受保护功能名','授权连接编号','商家内容暂时显示原文。','{count} 个月','最长可购 {term}'];
  for(const language of interfaceLanguages){
   if(language.catalog==='zh')continue;
   const values=JSON.parse(await fs.readFile(new URL(language.catalog+'.json',directory),'utf8'));
@@ -58,6 +58,11 @@ test('checkout and storefront links carry sandbox through the hash route and log
  const original=globalThis.location;
  try{
   globalThis.location={pathname:'/en/products/docs-studio',search:'?preview=sandbox&checkout=old'};
+  const parts=checkoutPath('docs-studio','v1',12).split('/');
+  const url=storefrontURL(parts,'en');
+  assert.equal(url,'/?preview=sandbox#/checkout/docs-studio/v1/12');
+  globalThis.location.hash=new URL(url,'https://example.test').hash;
+  assert.deepEqual(routeParts(),['checkout','docs-studio','v1','12']);
   for(const [parts,expected] of [
    [['checkout','docs-studio','v1'],'/?preview=sandbox#/checkout/docs-studio/v1'],
    [['login'],'/?preview=sandbox#/login'],

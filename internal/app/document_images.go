@@ -46,6 +46,24 @@ type ProductDocumentImageFile struct {
 	UpdatedAt   time.Time
 }
 
+func parseProductDocumentImagePath(raw string) (string, bool) {
+	const prefix = "/api/v1/product-document-images/"
+	if !strings.HasPrefix(raw, prefix) {
+		return "", false
+	}
+	id := strings.TrimPrefix(raw, prefix)
+	if len(id) == 0 || len(id) > 64 {
+		return "", false
+	}
+	for i := 0; i < len(id); i++ {
+		ch := id[i]
+		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-') {
+			return "", false
+		}
+	}
+	return id, true
+}
+
 func validateDocumentImageName(name string) (string, string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > 255 || !utf8.ValidString(name) || filepath.Base(name) != name || strings.ContainsAny(name, `/\\`) {

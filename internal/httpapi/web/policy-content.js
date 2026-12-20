@@ -62,15 +62,18 @@ export function policyEditorValue(root){
  return [...root.childNodes].map(node=>content(node)).join("").replace(/\n{3,}/g,"\n\n").trim();
 }
 
-export function policyLinks(site,product=null,includeUnpublished=false){
+export function policyLinks(site,product=null,includeUnpublished=false,defaultTitle=type=>type.title){
  return policyTypes.flatMap(type=>{
   const published=site?.policies?.find(policy=>policy.key===type.key);
   if(published)return [{key:type.key,title:published.title,href:`#/policies/${type.key}`}];
-  return includeUnpublished?[{key:type.key,title:type.title,href:`#/policies/${type.key}`}]:[];
+  return includeUnpublished?[{key:type.key,title:defaultTitle(type),href:`#/policies/${type.key}`}]:[];
  });
 }
 
 export function policyNotice(site,product,label="继续支付即表示你已阅读"){
  const links=policyLinks(site,product);
- return links.length?`<p class="checkout-policy-note">${escape(label)} ${links.map(link=>`<a href="${escape(link.href)}">${escape(link.title)}</a>`).join("、")}。</p>`:"";
+ // Use Chinese punctuation only when the (already localized) label is Chinese.
+ const chinese=/[\u3400-\u9fff]/.test(label);
+ const [separator,end]=chinese?["、","。"]:[", ","."];
+ return links.length?`<p class="checkout-policy-note">${escape(label)} ${links.map(link=>`<a href="${escape(link.href)}">${escape(link.title)}</a>`).join(separator)}${end}</p>`:"";
 }

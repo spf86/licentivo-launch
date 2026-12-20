@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -64,23 +65,29 @@ func validateLogoDataURL(value string) error {
 	return nil
 }
 
+type ProductScreenshot struct {
+	URL string `json:"url"`
+	Alt string `json:"alt,omitempty"`
+}
+
 type ProductContent struct {
-	Summary              string            `json:"summary"`
-	Description          string            `json:"description"`
-	Features             []string          `json:"features"`
-	Requirements         string            `json:"requirements"`
-	PlatformRequirements map[string]string `json:"platform_requirements,omitempty"`
-	InstallationGuide    string            `json:"installation_guide,omitempty"`
-	UpgradeGuide         string            `json:"upgrade_guide,omitempty"`
-	UninstallGuide       string            `json:"uninstall_guide,omitempty"`
-	TroubleshootingGuide string            `json:"troubleshooting_guide,omitempty"`
-	TermsOfService       string            `json:"terms_of_service,omitempty"`
-	PrivacyPolicy        string            `json:"privacy_policy,omitempty"`
-	RefundPolicy         string            `json:"refund_policy,omitempty"`
-	InvoiceGuide         string            `json:"invoice_guide,omitempty"`
-	LegalTaxNotice       string            `json:"legal_tax_notice,omitempty"`
-	DownloadURL          string            `json:"download_url"`
-	Version              string            `json:"version"`
+	Summary              string              `json:"summary"`
+	Description          string              `json:"description"`
+	Features             []string            `json:"features"`
+	Screenshots          []ProductScreenshot `json:"screenshots,omitempty"`
+	Requirements         string              `json:"requirements"`
+	PlatformRequirements map[string]string   `json:"platform_requirements,omitempty"`
+	InstallationGuide    string              `json:"installation_guide,omitempty"`
+	UpgradeGuide         string              `json:"upgrade_guide,omitempty"`
+	UninstallGuide       string              `json:"uninstall_guide,omitempty"`
+	TroubleshootingGuide string              `json:"troubleshooting_guide,omitempty"`
+	TermsOfService       string              `json:"terms_of_service,omitempty"`
+	PrivacyPolicy        string              `json:"privacy_policy,omitempty"`
+	RefundPolicy         string              `json:"refund_policy,omitempty"`
+	InvoiceGuide         string              `json:"invoice_guide,omitempty"`
+	LegalTaxNotice       string              `json:"legal_tax_notice,omitempty"`
+	DownloadURL          string              `json:"download_url"`
+	Version              string              `json:"version"`
 }
 
 type ProductView struct {
@@ -107,6 +114,7 @@ type PlanSnapshot struct {
 type PlanMarketing struct {
 	Summary    string   `json:"summary"`
 	Highlights []string `json:"highlights"`
+	Featured   bool     `json:"featured,omitempty"`
 }
 type PurchaseOption struct {
 	Periods     uint64 `json:"periods"`
@@ -132,6 +140,7 @@ type PlanView struct {
 	Snapshot              PlanSnapshot     `json:"snapshot"`
 	AllowPurchase         bool             `json:"allow_purchase"`
 	AllowRenewal          bool             `json:"allow_renewal"`
+	Featured              bool             `json:"featured,omitempty"`
 	Published             bool             `json:"published"`
 	PreviewOnly           bool             `json:"preview_only"`
 }
@@ -485,6 +494,40 @@ func (s *Service) SaveProduct(ctx context.Context, p Principal, in ProductView) 
 		}
 	}
 	in.Content.Features = features
+	if len(in.Content.Screenshots) > 6 {
+		return ProductView{}, problem(400, "PRODUCT_SCREENSHOT_LIMIT", "产品展示截图最多支持 6 张")
+	}
+	screenshots := make([]ProductScreenshot, 0, len(in.Content.Screenshots))
+	screenshotIDs := make([]string, 0, len(in.Content.Screenshots))
+	seenScreenshots := map[string]bool{}
+	for _, shot := range in.Content.Screenshots {
+		rawURL := strings.TrimSpace(shot.URL)
+		if rawURL == "" {
+			continue
+		}
+		if strings.HasPrefix(rawURL, "upload:") {
+			return ProductView{}, problem(400, "PRODUCT_SCREENSHOT_PENDING", "产品截图尚未完成上传，请重新选择后保存")
+		}
+		imageID, ok := parseProductDocumentImagePath(rawURL)
+		if !ok {
+			return ProductView{}, problem(400, "PRODUCT_SCREENSHOT_INVALID", "产品截图必须使用本站上传的图片地址")
+		}
+		if seenScreenshots[imageID] {
+			continue
+		}
+		alt := strings.TrimSpace(shot.Alt)
+		if utf8.RuneCountInString(alt) > 160 || strings.ContainsAny(alt, "\r\n") {
+			return ProductView{}, problem(400, "PRODUCT_SCREENSHOT_ALT_INVALID", "产品截图说明不能超过 160 个字符")
+		}
+		seenScreenshots[imageID] = true
+		screenshotIDs = append(screenshotIDs, imageID)
+		screenshots = append(screenshots, ProductScreenshot{URL: "/api/v1/product-document-images/" + imageID, Alt: alt})
+	}
+	if len(screenshots) == 0 {
+		in.Content.Screenshots = nil
+	} else {
+		in.Content.Screenshots = screenshots
+	}
 	in.Content.Summary = strings.TrimSpace(in.Content.Summary)
 	in.Content.Description = strings.TrimSpace(in.Content.Description)
 	in.Content.Requirements = strings.TrimSpace(in.Content.Requirements)
@@ -574,6 +617,15 @@ func (s *Service) SaveProduct(ctx context.Context, p Principal, in ProductView) 
 			}
 			if err := tx.Model(&product).Updates(map[string]any{"slug": in.Slug, "name": in.Name, "content": marshal(in.Content), "status": in.Status}).Error; err != nil {
 				return err
+			}
+		}
+		for _, imageID := range screenshotIDs {
+			var matched int64
+			if err := tx.Model(&storage.ProductDocumentImage{}).Where("id = ? AND product_id = ?", imageID, product.ID).Count(&matched).Error; err != nil {
+				return err
+			}
+			if matched == 0 {
+				return problem(400, "PRODUCT_SCREENSHOT_INVALID", "产品截图不属于当前软件产品")
 			}
 		}
 		if err := s.enqueueTranslation(tx, "product", product.ID, sourceLocale(tx), productTranslationPayload(ProductView{ID: product.ID, Name: in.Name, Slug: in.Slug, Status: in.Status, Content: in.Content}), false); err != nil {
@@ -672,7 +724,7 @@ func planView(plan storage.Plan, version storage.PlanVersion) PlanView {
 		marketing.Highlights = []string{}
 	}
 	options := purchaseOptions(version)
-	return PlanView{ID: plan.ID, ProductID: plan.ProductID, VersionID: version.ID, Version: version.Version, Name: plan.Name, Summary: marketing.Summary, Highlights: marketing.Highlights, Status: plan.Status, Currency: version.Currency, AmountMinor: version.AmountMinor, PurchaseType: version.PurchaseType, TermUnit: version.TermUnit, TermCount: version.TermCount, PurchaseOptions: options, Snapshot: snapshot, AllowPurchase: plan.AllowPurchase, AllowRenewal: plan.AllowRenewal, PermanentUpgradeMinor: version.PermanentUpgradeMinor}
+	return PlanView{ID: plan.ID, ProductID: plan.ProductID, VersionID: version.ID, Version: version.Version, Name: plan.Name, Summary: marketing.Summary, Highlights: marketing.Highlights, Featured: marketing.Featured, Status: plan.Status, Currency: version.Currency, AmountMinor: version.AmountMinor, PurchaseType: version.PurchaseType, TermUnit: version.TermUnit, TermCount: version.TermCount, PurchaseOptions: options, Snapshot: snapshot, AllowPurchase: plan.AllowPurchase, AllowRenewal: plan.AllowRenewal, PermanentUpgradeMinor: version.PermanentUpgradeMinor}
 }
 
 func defaultPlanSnapshot() PlanSnapshot {
@@ -780,7 +832,7 @@ func (s *Service) SavePlan(ctx context.Context, p Principal, in PlanView) (PlanV
 		}
 		snapshotBytes := marshal(snapshot)
 		sum := sha256.Sum256(snapshotBytes)
-		version = storage.PlanVersion{ID: id, PlanID: plan.ID, ProductID: plan.ProductID, Version: next, Currency: in.Currency, AmountMinor: in.AmountMinor, PurchaseType: in.PurchaseType, TermUnit: in.TermUnit, TermCount: in.TermCount, EntitlementSnapshot: snapshotBytes, Marketing: marshal(PlanMarketing{Summary: in.Summary, Highlights: in.Highlights}), PurchaseOptions: marshal(in.PurchaseOptions), SnapshotHash: sum[:], PermanentUpgradeMinor: in.PermanentUpgradeMinor}
+		version = storage.PlanVersion{ID: id, PlanID: plan.ID, ProductID: plan.ProductID, Version: next, Currency: in.Currency, AmountMinor: in.AmountMinor, PurchaseType: in.PurchaseType, TermUnit: in.TermUnit, TermCount: in.TermCount, EntitlementSnapshot: snapshotBytes, Marketing: marshal(PlanMarketing{Summary: in.Summary, Highlights: in.Highlights, Featured: in.Featured}), PurchaseOptions: marshal(in.PurchaseOptions), SnapshotHash: sum[:], PermanentUpgradeMinor: in.PermanentUpgradeMinor}
 		if err := tx.Create(&version).Error; err != nil {
 			return err
 		}

@@ -253,12 +253,12 @@ button:disabled { opacity: .5; cursor: wait; }
 .checkout-periods { min-width: 0; margin: 0; padding: 0; border: 0; }
 .checkout-periods legend { margin-bottom: 10px; color: var(--ink-soft); font-size: 13px; font-weight: 700; }
 .checkout-period-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.checkout-period-option { display: block; cursor: pointer; }
-.checkout-period-option input { position: absolute; opacity: 0; pointer-events: none; }
-.checkout-period-option span { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 62px; padding: 12px 14px; border: 1px solid var(--accent-line); border-radius: 10px; background: var(--paper); }
+.checkout-period-option { position: relative; display: block; cursor: pointer; }
+.checkout-period-option > input { position: absolute; top: 0; left: 0; width: 1px; height: 1px; min-height: 0; margin: 0; padding: 0; opacity: 0; pointer-events: none; }
+.checkout-period-option > span { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 62px; padding: 12px 14px; border: 1px solid var(--accent-line); border-radius: 10px; background: var(--paper); }
 .checkout-period-option small { color: var(--muted); }
-.checkout-period-option input:checked + span { border-color: var(--focus); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--focus); }
-.checkout-period-option input:focus-visible + span { outline: 3px solid var(--focus); outline-offset: 3px; }
+.checkout-period-option > input:checked + span { border-color: var(--focus); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--focus); }
+.checkout-period-option > input:focus-visible + span { outline: 3px solid var(--focus); outline-offset: 3px; }
 .hint { font-size: 13px; color: var(--muted); line-height: 1.7; }
 .notice { background: var(--accent-soft); border: 1px solid var(--accent-line); border-radius: 10px; padding: 14px 18px; font-size: 13px; line-height: 1.7; color: var(--ink-soft); margin: 18px 0; overflow-wrap: anywhere; }
 .notice.warning { background: #fbf5e7; border-color: #e9dcba; color: #7d662d; }
@@ -383,8 +383,8 @@ html:lang(en) .settings-group { --settings-expand: "Expand"; --settings-collapse
 .logo-preview { width: 150px; min-height: 150px; display: grid; place-items: center; border: 1px dashed var(--accent-line); border-radius: 18px; background: var(--accent-soft); color: var(--accent); font-size: 56px; font-weight: 700; overflow: hidden; }
 .logo-preview img { width: 100%; height: 150px; object-fit: contain; background: #fff; }
 .theme-options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
-.theme-option { cursor: pointer; border: 1px solid var(--line); border-radius: 11px; padding: 9px; background: #fff; font-weight: 500; }
-.theme-option input { position: absolute; opacity: 0; pointer-events: none; }
+.theme-option { position: relative; cursor: pointer; border: 1px solid var(--line); border-radius: 11px; padding: 9px; background: #fff; font-weight: 500; }
+.theme-option input { position: absolute; top: 0; left: 0; width: 1px; height: 1px; min-height: 0; margin: 0; padding: 0; opacity: 0; pointer-events: none; }
 .theme-option:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent); }
 .theme-chip { display: block; height: 28px; border-radius: 7px; margin-bottom: 7px; background: var(--chip); }
 .theme-option[data-theme-option="forest"] { --chip:#245b45; }

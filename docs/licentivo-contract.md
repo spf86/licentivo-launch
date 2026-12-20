@@ -2,11 +2,11 @@
 
 Connect a paid plan to a Licentivo policy. Launch records the payment and synchronizes the purchase, then the official SDK checks access in the application.
 
-[Launch Server 0.3.12-beta](https://github.com/spf86/licentivo-launch/releases/tag/v0.3.12-beta) · [Launch SDK 0.1.10](https://github.com/spf86/licentivo-launch-sdk/releases/tag/v0.1.10) · Licentivo SDK 0.11.9. Verify payments and application access in your own sandbox before enabling live sales.
+[Launch Server 0.3.13-beta](https://github.com/spf86/licentivo-launch/releases/tag/v0.3.13-beta) · [Launch SDK 0.1.10](https://github.com/spf86/licentivo-launch-sdk/releases/tag/v0.1.10) · Licentivo SDK 0.11.9. Verify payments and application access in your own sandbox before enabling live sales.
 
 This guide describes the current Licentivo provider. Merchants using another licensing system can choose the [custom HTTP provider](external-licensing.md); that mode does not call Licentivo or require its API key.
 
-Pair Launch server `0.3.12-beta` with the account-exchange Launch package `0.1.10` and embedded official SDK `0.11.9` described by this source tree. Confirm the deployed Licentivo backend implements the endpoints below; a readable product catalog is not sufficient. See the [compatibility matrix](sdk-compatibility.md) for device-information schema requirements, release evidence and migration order.
+Pair Launch server `0.3.13-beta` with the account-exchange Launch package `0.1.10` and embedded official SDK `0.11.9` described by this source tree. Confirm the deployed Licentivo backend implements the endpoints below; a readable product catalog is not sufficient. See the [compatibility matrix](sdk-compatibility.md) for device-information schema requirements, release evidence and migration order.
 
 ## Administrator configuration
 

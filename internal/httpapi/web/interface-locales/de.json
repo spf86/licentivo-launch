@@ -899,5 +899,14 @@
   "复制连接配置": "Verbindungskonfiguration kopieren",
   "配置到客户端": "Client einrichten",
   "选择 Streamable HTTP，填写以下地址与请求头。具体配置位置取决于客户端。": "Wählen Sie Streamable HTTP und tragen Sie Adresse und Header unten in den Client ein.",
-  "查看此连接的对话记录": "Chat dieser Verbindung anzeigen"
+  "查看此连接的对话记录": "Chat dieser Verbindung anzeigen",
+  "推荐套餐": "Empfohlen",
+  "最长可购 {term}": "Maximal {term} pro Kauf",
+  "省 {percent}%": "{percent} % sparen",
+  "新客户创建账号": "Neukunde",
+  "已有账号登录": "Bestehendes Konto",
+  "创建账号并前往支付": "Konto erstellen und zur Zahlung",
+  "登录并前往支付": "Anmelden und zur Zahlung",
+  "政策尚未发布": "Diese Richtlinie wurde noch nicht veröffentlicht",
+  "管理员发布后会显示在这里。": "Sie erscheint hier, sobald der Händler sie veröffentlicht."
 }

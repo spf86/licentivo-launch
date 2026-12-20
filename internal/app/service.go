@@ -27,10 +27,14 @@ import (
 type Error struct {
 	Status        int
 	Code, Message string
+	// RetryAfter, when positive, is sent as the HTTP Retry-After header (seconds).
+	RetryAfter int
 }
 
-func (e *Error) Error() string                       { return e.Code }
-func problem(status int, code, message string) error { return &Error{status, code, message} }
+func (e *Error) Error() string { return e.Code }
+func problem(status int, code, message string) error {
+	return &Error{Status: status, Code: code, Message: message}
+}
 
 var (
 	ErrInvalid      = problem(400, "INVALID_INPUT", "请检查填写的信息")
@@ -64,6 +68,7 @@ type Service struct {
 	uploadDir     string
 	publicURL     atomic.Value
 	licensingTurn atomic.Uint64
+	loginGuard    *loginThrottle
 }
 
 func New(ctx context.Context, db *gorm.DB, config Config) (*Service, error) {
@@ -85,7 +90,7 @@ func New(ctx context.Context, db *gorm.DB, config Config) (*Service, error) {
 	if err := os.MkdirAll(uploadDir, 0o700); err != nil {
 		return nil, err
 	}
-	s := &Service{db: db, vault: vault, config: config, dummyHash: dummy, uploadDir: uploadDir, aiTransport: ai.NewClient()}
+	s := &Service{db: db, vault: vault, config: config, dummyHash: dummy, uploadDir: uploadDir, aiTransport: ai.NewClient(), loginGuard: newLoginThrottle()}
 	ref, err := security.RandomReference()
 	if err != nil {
 		return nil, err

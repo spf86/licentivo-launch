@@ -119,6 +119,10 @@ func (s *Service) Login(ctx context.Context, address, password, kind string) (Se
 	if kind != "website" && kind != "desktop" {
 		return SessionGrant{}, ErrInvalid
 	}
+	throttleKey := loginThrottleKey(address)
+	if wait := s.loginGuard.retryAfter(throttleKey); wait > 0 {
+		return SessionGrant{}, loginThrottled(wait)
+	}
 	normalized, parseErr := email(address)
 	var user storage.User
 	err := s.db.WithContext(ctx).First(&user, "email_key = ?", normalized).Error
@@ -131,6 +135,7 @@ func (s *Service) Login(ctx context.Context, address, password, kind string) (Se
 		return SessionGrant{}, ErrStorage
 	}
 	if !valid || parseErr != nil || err != nil || user.Status != "active" {
+		s.loginGuard.fail(throttleKey)
 		return SessionGrant{}, problem(401, "LOGIN_FAILED", "邮箱或密码不正确，或账号暂不可用")
 	}
 	if kind == "desktop" && user.PasswordChangeRequired {
@@ -185,6 +190,7 @@ func (s *Service) Login(ctx context.Context, address, password, kind string) (Se
 	if err != nil {
 		return SessionGrant{}, databaseError(err)
 	}
+	s.loginGuard.succeed(throttleKey)
 	grant := SessionGrant{User: viewUser(user, role), AccessToken: token, Kind: kind, ExpiresAt: expires}
 	if kind == "website" {
 		grant.CSRFToken = csrf
@@ -341,7 +347,7 @@ func (s *Service) CompleteEmail(ctx context.Context, token, newPassword string) 
 			return problem(400, "PASSWORD_INVALID", "密码长度应为 12–128 字节")
 		}
 	}
-	return databaseError(s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Consistent user-then-credential locking order also covers link requests.
 		var user storage.User
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, "id = ?", credential.UserID).Error; err != nil {
@@ -387,7 +393,12 @@ func (s *Service) CompleteEmail(ctx context.Context, token, newPassword string) 
 			return err
 		}
 		return audit(tx, user.ID, "account."+credential.Kind, "user", user.ID, "")
-	}))
+	})
+	if err == nil && credential.Kind == "reset" {
+		// A completed password reset proves mailbox ownership; allow sign-in.
+		s.loginGuard.succeed(loginThrottleKey(credential.TargetEmail))
+	}
+	return databaseError(err)
 }
 
 func (s *Service) ChangeEmail(ctx context.Context, p Principal, address, password string) error {

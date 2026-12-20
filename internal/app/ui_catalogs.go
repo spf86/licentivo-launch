@@ -43,6 +43,8 @@ func localizedUICatalog(overrides map[string]string) map[string]string {
 }
 
 var siteUIStringsEN = map[string]string{
+	"policy.unpublished":             "This policy has not been published yet",
+	"policy.unpublished_body":        "It will appear here once the merchant publishes it.",
 	"devices.connection_id":          "Connection ID",
 	"list.search":                    "Search",
 	"list.reset":                     "Reset",
@@ -153,6 +155,14 @@ var siteUIStringsEN = map[string]string{
 	"plans.month_count":              "{count} months",
 	"plans.no_auto":                  "Fixed-term purchases do not renew automatically",
 	"plans.choose":                   "Choose plan",
+	"plans.recommended":              "Recommended",
+	"plans.save_percent":             "Save {percent}%",
+	"plans.max_term":                 "Up to {term} per purchase",
+	"plans.one_month":                "1 month",
+	"checkout.new_customer":          "New customer",
+	"checkout.existing_customer":     "Existing account",
+	"checkout.create_and_pay":        "Create account & continue to payment",
+	"checkout.login_and_pay":         "Log in & continue to payment",
 	"plans.preview":                  "Test preview plan",
 	"plans.soon":                     "Plans are coming soon",
 	"plans.soon_body":                "The merchant is preparing sales plans. You can create an account now.",

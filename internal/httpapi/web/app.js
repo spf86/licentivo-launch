@@ -1,37 +1,36 @@
 import {paymentNames,icon,paymentSettingsPanel,mailSettingsPanel,initializeMailForm,settingsSections,settingsWorkspace,workspaceAccountMenu,installAccountMenuInteractions} from "/assets/workspace.js";
-import {mountAI} from '/assets/ai-workspace.js';
-import {mountDocuments} from '/assets/documents.js';
 import {publishedArticles} from '/assets/document-content.js';
 import {renderDocumentReader,installDocumentReading} from '/assets/document-reader.js';
-import {mountStorePolicies} from "/assets/store-policies.js";
 import {formFingerprint} from "/assets/form-state.js";
 import {policyLinks,policyNotice,renderPolicyBody} from "/assets/policy-content.js";
-import {integrationWizard} from "/assets/integration.js";
 import {mountExternalLicensing,mountExternalDeliveries} from "/assets/external-licensing.js";
-import {integrationAssistant} from "/assets/integration-assistant.js";
 import {resetIntegrationDraft} from "/assets/integration-state.js";
 import {licensingContext,planLicenseStatus,planPricingMode,savePlanWithLicensing} from "/assets/plan-licensing.js";
 import {deviceTitle,deviceDetails,activeConnectionCount} from "/assets/device-details.js";
 import {operationID} from "/assets/operation-id.js";
 import {mountOrderManagement,orderStatusBadge} from "/assets/order-management.js";
 import {mountRecordList} from "/assets/record-list.js";
-import {mountCustomerManagement} from "/assets/customer-management.js";
-import {mountMailQuotaSettings,mountExpiryReminderSettings} from "/assets/mail-notifications.js";
-import {mountSalesAnalytics} from "/assets/sales-analytics.js";
-import {mountSEOSettings} from "/assets/seo-settings.js";
-import {pathLocale,routeParts,storefrontURL,updatePublicLinks,migratePublicHash,changePublicLanguage} from "/assets/public-routing.js";
-import {translateAdmin} from "/assets/admin-i18n.js";
+import {pathLocale,routeParts,checkoutPath,storefrontURL,updatePublicLinks,migratePublicHash,changePublicLanguage} from "/assets/public-routing.js";
 import {interfaceLanguages,interfaceLanguage,prepareInterfaceLocale,interfaceText,applyInterfaceLocale} from "/assets/interface-locale.js";
+import {downloadPlatforms,formatBytes,formatUploadProgress,planPurchaseOptions,enabledPurchaseOptions,validProductScreenshots,renderProductDirectory,renderProductLanding,renderCheckoutAccount,renderCheckoutPage} from "/assets/storefront.js";
 "use strict";
+let adminTranslator=null;
+async function ensureAdminTranslator(){
+ if(adminTranslator||!state.locale||state.locale==="zh-CN")return adminTranslator;
+ ({translateAdmin:adminTranslator}=await import("/assets/admin-i18n.js"));
+ return adminTranslator;
+}
 const main=document.getElementById("main");
 const knownLocales=[...interfaceLanguages.map(item=>item.code),'ko','ru'];
 const preferredLocale=()=>{const requested=new URLSearchParams(location.search).get('ui_locale');if(knownLocales.includes(requested))return requested;if(pathLocale())return pathLocale();const saved=localStorage.getItem("launch_locale");if(knownLocales.includes(saved))return saved;for(const value of navigator.languages||[navigator.language]){const lower=String(value||"").toLowerCase();const match=knownLocales.find(code=>lower===code.toLowerCase()||lower.split("-")[0]===code.toLowerCase().split("-")[0]);if(match)return match}return "zh-CN"};
 const state={site:null,user:null,admin:null,licenseContext:null,licenseCatalogSyncedAt:0,licenseCatalogSyncError:"",linkToken:null,linkAction:null,locale:preferredLocale()};
 await prepareInterfaceLocale(state.locale);
-Object.assign(state,{paymentEnvironment:"sandbox",paymentProvider:null,paymentConnections:null,dirtyForm:false});
+Object.assign(state,{paymentEnvironment:"sandbox",paymentProvider:null,paymentConnections:null,dirtyForm:false,selectedPeriods:0,screenshotIndex:0,currentProductSite:null,checkoutSite:null});
 const formBaselines=new WeakMap(),editedForms=new WeakSet();
 function captureFormBaselines(saved=false){
  for(const form of main.querySelectorAll('form[data-form]')){
+  // Product saves span several HTTP calls. A successful subrequest is not a completed edit.
+  if(form.dataset.form==="product"&&form.dataset.saving)continue;
   if(saved)editedForms.delete(form);
   if(saved||!editedForms.has(form)||!formBaselines.has(form))formBaselines.set(form,formFingerprint(form));
  }
@@ -49,30 +48,38 @@ const esc=value=>String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;
 const cookie=name=>document.cookie.split("; ").find(v=>v.startsWith(name+"="))?.slice(name.length+1)||"";
 const toast=message=>{const el=document.getElementById("toast");el.textContent=message;el.classList.add("visible");setTimeout(()=>el.classList.remove("visible"),4000)};
 const databaseBanner=document.getElementById("database-banner");
-let databaseAvailable=true;
-async function checkDatabaseConnection(){
+let databaseAvailable=true,databaseCheckInFlight=false,lastDatabaseCheckAt=0;
+async function checkDatabaseConnection(force=false){
+ if(databaseCheckInFlight)return;
+ if(!force&&document.visibilityState==="hidden")return;
+ if(!force&&databaseAvailable&&Date.now()-lastDatabaseCheckAt<55000)return;
+ databaseCheckInFlight=true;
+ lastDatabaseCheckAt=Date.now();
  try{
   const response=await fetch("/readyz",{cache:"no-store"});
-  if(!response.ok)throw new Error("database unavailable");
+  if(!response.ok&&response.status!==429)throw new Error("database unavailable");
   databaseBanner.hidden=true;
-  if(!databaseAvailable)toast("数据库连接已恢复");
+  if(!databaseAvailable)toast(t("toast.db_restored","数据库连接已恢复"));
   databaseAvailable=true;
  }catch{
   databaseBanner.hidden=false;
-  if(databaseAvailable)toast("数据库连接已中断，请检查网络");
+  if(databaseAvailable)toast(t("toast.db_lost","数据库连接已中断，请检查网络"));
   databaseAvailable=false;
+ }finally{
+  databaseCheckInFlight=false;
  }
 }
-window.addEventListener("offline",checkDatabaseConnection);
-window.addEventListener("online",checkDatabaseConnection);
-setInterval(checkDatabaseConnection,10000);
-checkDatabaseConnection();
+window.addEventListener("offline",()=>checkDatabaseConnection(true));
+window.addEventListener("online",()=>checkDatabaseConnection(true));
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"&&!databaseAvailable)checkDatabaseConnection(true)});
+setInterval(()=>checkDatabaseConnection(false),10000);
 const navigate=path=>{
  const url=storefrontURL(path.split("/"),state.locale);
  if(pathLocale()||!url.includes("#/")){location.assign(url);return}
  const next="#/"+path;if(location.hash===next)return render();location.hash=next;
 };
 function confirmDiscardChanges(){
+ if(productEditorForm?.dataset.saving)return false;
  if(refreshDirtyState()&&!window.confirm('当前修改尚未保存，确定离开并放弃修改吗？'))return false;
  markFormsSaved();return true;
 }
@@ -88,15 +95,8 @@ const term=plan=>plan.purchase_type==="perpetual"?t("common.permanent","永久�
 const moneyMinor=(currency,amount)=>money({currency,amount_minor:amount});
 const periodLabel=periods=>periods===12?t("plans.one_year","1 年"):periods===1?t("plans.one_month","1 个月"):t("plans.month_count","{count} 个月").replace("{count}",periods);
 const productWizardSteps=["基本信息","产品介绍","平台与安装包","发布设置"];
-const downloadPlatforms=[
- {key:"windows",label:"Windows",accept:".exe,.msi,.msix,.zip",formats:"EXE、MSI、MSIX 或 ZIP"},
- {key:"macos",label:"macOS",accept:".dmg,.pkg,.zip",formats:"DMG、PKG 或 ZIP"},
- {key:"ios",label:"iOS",accept:".ipa",formats:"IPA"},
- {key:"android",label:"Android",accept:".apk,.aab,.xapk",formats:"APK、AAB 或 XAPK"}
-];
 const hasProductDownloads=product=>Boolean(product?.downloads?.length||product?.content?.download_url);
 const productVersionSummary=product=>{const versions=[...(product?.downloads||[])].filter(item=>item.platform!=="universal").map(item=>`${downloadPlatforms.find(platform=>platform.key===item.platform)?.label||item.platform} ${item.version}`).filter(Boolean);return versions.length?versions.join(" · "):(product?.content?.version||"—")};
-const formatBytes=value=>{const bytes=Number(value)||0;if(!bytes)return "";const units=["B","KB","MB","GB"];const index=Math.min(Math.floor(Math.log(bytes)/Math.log(1024)),units.length-1);return `${(bytes/(1024**index)).toFixed(index?1:0)} ${units[index]}`};
 const prose=value=>esc(value).replace(/\n/g,"<br>");
 const productDocumentFields=[
  {key:"installation",field:"installation_guide",label:()=>t("product.installation","安装指南"),group:"help"},
@@ -120,25 +120,72 @@ function documentBody(value){
 function documentEditor(label,name,value=""){
  return `<div class="document-editor">${area(label,name,value,"maxlength=16000 rows=7")}<div class="document-editor-actions"><button type="button" class="small secondary" data-action="insert-document-image" data-document-field="${esc(name)}">插入图片</button><input type="file" data-document-image-input="${esc(name)}" accept="image/png,image/jpeg,image/webp,image/gif" hidden><span class="field-help">图片会插入到当前光标位置；支持 PNG、JPEG、WebP、GIF，最大 8 MB。</span></div><div class="document-image-staging" data-document-image-staging="${esc(name)}"></div></div>`;
 }
-const planPurchaseOptions=plan=>plan.purchase_type==="perpetual"?[]:(plan.purchase_options?.length?plan.purchase_options:[1,3,6,12].map(periods=>({periods,amount_minor:plan.amount_minor*periods,enabled:true})));
-const enabledPurchaseOptions=plan=>planPurchaseOptions(plan).filter(option=>option.enabled);
 const planPriceSummary=plan=>{if(plan.purchase_type==="perpetual")return `${money(plan)} / ${term(plan)}`;const options=enabledPurchaseOptions(plan);if(!options.length)return t("common.price_pending","价格待确认");return `${moneyMinor(plan.currency,options[0].amount_minor)} / ${periodLabel(options[0].periods)}`};
+async function requestFailure(failure){
+ let message=failure.message||"";
+ try{
+  const {localizeError}=await import("/assets/error-messages.js");
+  message=localizeError(failure,state.locale,text=>interfaceText(text,state.locale));
+ }catch{}
+ const error=new Error(message||failure.message||"服务暂不可用");
+ error.code=failure.code;error.status=failure.status;error.serverMessage=failure.message;
+ return error;
+}
 async function api(path,method="GET",body){
  const headers={};if(body!==undefined)headers["Content-Type"]="application/json";headers["Accept-Language"]=document.documentElement.lang;if(method!=="GET")headers["X-CSRF-Token"]=cookie("launch_csrf");
- const response=await fetch("/api/v1"+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),credentials:"same-origin",cache:"no-store"});
- const result=await response.json();if(!response.ok){const error=new Error(result.error?.message||"服务暂不可用");error.code=result.error?.code;error.status=response.status;throw error}if(method!=="GET")markFormsSaved();return result.data;
+ let response;
+ try{response=await fetch("/api/v1"+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),credentials:"same-origin",cache:"no-store"})}catch{checkDatabaseConnection(true);throw await requestFailure({code:"NETWORK_ERROR",status:0})}
+ if(response.status===503)checkDatabaseConnection(true);else if(response.ok&&!databaseAvailable){databaseBanner.hidden=true;databaseAvailable=true}
+ let result={};try{result=await response.json()}catch{}
+ if(!response.ok)throw await requestFailure({code:result.error?.code,message:result.error?.message,status:response.status,retryAfter:response.headers.get("Retry-After")});
+ if(method!=="GET")markFormsSaved();return result.data;
 }
-async function uploadAPI(path,body){
- const response=await fetch("/api/v1"+path,{method:"POST",headers:{"Accept-Language":document.documentElement.lang,"X-CSRF-Token":cookie("launch_csrf")},body,credentials:"same-origin",cache:"no-store"});
- const result=await response.json();if(!response.ok){const error=new Error(result.error?.message||"上传失败，请稍后重试");error.code=result.error?.code;error.status=response.status;throw error}return result.data;
+function updateFormUploadProgress(form,label,loaded,total){
+ const bar=form?.querySelector("[data-upload-progress]");if(!bar)return;
+ if(label===null){bar.hidden=true;return}
+ const info=formatUploadProgress(label,loaded,total);
+ bar.hidden=false;
+ const labelEl=bar.querySelector("[data-upload-label]"),metaEl=bar.querySelector("[data-upload-meta]"),fillEl=bar.querySelector("[data-upload-fill]"),trackEl=bar.querySelector("[role=progressbar]");
+ if(labelEl)labelEl.textContent=info.label;
+ if(metaEl)metaEl.textContent=info.detail;
+ if(fillEl)fillEl.style.width=`${info.percent}%`;
+ if(trackEl)trackEl.setAttribute("aria-valuenow",String(info.percent));
+}
+async function uploadAPI(path,body,onProgress){
+ if(typeof XMLHttpRequest==="function"){
+  return new Promise((resolve,reject)=>{
+   const xhr=new XMLHttpRequest();
+   xhr.open("POST","/api/v1"+path);
+   xhr.withCredentials=true;
+   xhr.setRequestHeader("Accept-Language",document.documentElement.lang);
+   xhr.setRequestHeader("X-CSRF-Token",cookie("launch_csrf"));
+   if(onProgress)xhr.upload.addEventListener("progress",event=>onProgress(event.loaded,event.lengthComputable?event.total:0));
+   xhr.addEventListener("error",()=>{checkDatabaseConnection(true);requestFailure({code:"NETWORK_ERROR",status:0}).then(reject)});
+   xhr.addEventListener("abort",()=>reject(new Error("上传已取消")));
+   xhr.addEventListener("load",()=>{
+    if(xhr.status===503)checkDatabaseConnection(true);
+    let result={};try{result=JSON.parse(xhr.responseText||"{}")}catch{}
+    if(xhr.status<200||xhr.status>=300){requestFailure({code:result.error?.code,message:result.error?.message,status:xhr.status,retryAfter:xhr.getResponseHeader("Retry-After")}).then(reject);return}
+    resolve(result.data);
+   });
+   xhr.send(body);
+  });
+ }
+ let response;
+ try{response=await fetch("/api/v1"+path,{method:"POST",headers:{"Accept-Language":document.documentElement.lang,"X-CSRF-Token":cookie("launch_csrf")},body,credentials:"same-origin",cache:"no-store"})}catch{checkDatabaseConnection(true);throw await requestFailure({code:"NETWORK_ERROR",status:0})}
+ if(response.status===503)checkDatabaseConnection(true);
+ let result={};try{result=await response.json()}catch{}
+ if(!response.ok)throw await requestFailure({code:result.error?.code,message:result.error?.message,status:response.status,retryAfter:response.headers.get("Retry-After")});
+ return result.data;
 }
 async function refresh(){
  const previousUser=state.user?.id;
- state.site=await siteFor();
+ const [site,me]=await Promise.all([siteFor(),api("/me").catch(()=>null)]);
+ state.site=site;
 	if(!interfaceLanguage(state.locale))state.locale=state.site.locale||state.locale;
 	await prepareInterfaceLocale(state.locale);applyInterfaceLocale(state.locale);localStorage.setItem("launch_locale",state.locale);
 	state.site.supported_locales=[...interfaceLanguages,...(state.site.supported_locales||[]).filter(item=>!interfaceLanguages.some(language=>language.code===item.code))];
- try{state.user=(await api("/me")).user}catch{state.user=null}
+ state.user=me?.user||null;
  if(previousUser!==state.user?.id)resetIntegrationDraft();
  applyBrand(state.site.brand);
 }
@@ -168,7 +215,8 @@ function routeProductSlug(){
 }
 function updateDocumentNavigation(){
  const slug=routeProductSlug(),footer=document.getElementById("footer-policy-links");
- const product=state.site?.products?.find(row=>row.slug===slug),links=policyLinks(state.site,product,true);
+ const policyTitleKeys={terms:"product.terms",refunds:"product.refunds",privacy:"product.privacy"};
+ const product=state.site?.products?.find(row=>row.slug===slug),links=policyLinks(state.site,product,true,type=>t(policyTitleKeys[type.key],type.title));
  footer.hidden=!links.length;
  footer.innerHTML=links.map(link=>`<a href="${esc(link.href)}">${esc(link.title)}</a>`).join("");
 }
@@ -179,33 +227,16 @@ function nav(){
  document.getElementById('nav').innerHTML=`<a href="#/home" ${['home','product','download','docs'].includes(page)?'aria-current="page"':''}>${esc(t('nav.products','产品'))}</a>${user?`<a href="#/account" ${page==='account'?'aria-current="page"':''}>${esc(t('nav.account','我的账号'))}</a>${user.role!=='customer'?`<a href="#/admin">${esc(t('nav.admin','管理后台'))}</a>`:''}<button class="text-link" data-action="logout">${esc(t('nav.logout','退出'))}</button>`:`<a href="#/login">${esc(t('nav.login','登录'))}</a><a class="button small" href="#/register">${esc(t('nav.register','创建账号'))}</a>`}<label class="language-picker"><span>${esc(t('language.label','语言'))}</span><select data-language aria-label="${esc(t('language.label','语言'))}">${locales.map(v=>`<option value="${esc(v.code)}" ${v.code===state.locale?'selected':''}>${esc(v.name)}</option>`).join('')}</select></label>`;
  updateDocumentNavigation();
 }
-function productCards(products){return `<div class="grid">${products.map(product=>{const docsStart=productDocsStart(product);return `<article class="card product-card"><div><p class="eyebrow">${esc(productVersionSummary(product)||t("home.product_fallback","产品"))}</p><h2>${esc(product.name)}</h2><p>${esc(product.content.summary||t("home.card_fallback","查看产品功能、套餐与下载信息。"))}</p></div><p class="product-card-scope">${esc(t("home.product_scope","独立产品 · 专属套餐、下载与授权"))}</p><div class="actions"><a class="button" href="#/product/${encodeURIComponent(product.slug)}">${esc(t("common.view_product","查看产品"))}</a>${docsStart?`<a class="button secondary" href="#/docs/${encodeURIComponent(product.slug)}/${encodeURIComponent(docsStart)}">${esc(t("nav.docs","产品文档"))}</a>`:""}${hasProductDownloads(product)?`<a class="button secondary" href="#/download/${encodeURIComponent(product.slug)}">${esc(t("common.download","下载"))}</a>`:""}</div></article>`}).join("")}</div>`}
-function publicPlanBenefits(plan){
- if(plan.highlights?.length)return plan.highlights;
-	if(plan.snapshot.license_model==="external")return [t("plans.external_licensing","使用商家自有授权系统；购买后在客户中心查看交付")];
- const unit=plan.snapshot.license_model==="floating"?t("common.seat","个同时使用席位"):t("common.device","台设备");
- const benefits=[`${plan.snapshot.max_devices} ${unit}`];
- if(plan.snapshot.offline_mode==="limited")benefits.push(t("plans.offline_limited","支持有限离线使用"));
- if(plan.snapshot.offline_mode==="permanent")benefits.push(t("plans.offline_permanent","支持长期离线使用"));
- if(plan.snapshot.self_release_limit)benefits.push(`${t("plans.self_release","可自助解绑设备")} ${plan.snapshot.self_release_limit} ${t("common.times","次")}`);
- if(plan.snapshot.features?.length)benefits.push(...plan.snapshot.features);
- return benefits;
+function storefrontHelpers(){
+ return {t,empty,prose,money,moneyMinor,term,periodLabel,productVersionSummary,productDocsStart,hasProductDownloads,locale:state.locale};
 }
-function productDirectory(site){
- const {brand,products}=site;
- if(!products.length)return empty(t("home.preparing","产品正在准备"),t("home.preparing_body","站长发布产品后会显示在这里。"));
- const pending=!site.translation_ready?`<div class="notice warning">${esc(site.interface_language_only?t("translation.original","商家内容暂时显示原文。"):t("translation.preparing","所选语言的内容正在生成，当前显示原文。"))}</div>`:"";
- return `${pending}<section class="catalog-hero"><div><p class="eyebrow">${esc(brand.tagline||t("section.products","产品"))}</p><h1>${esc(t("home.choose_product","选择软件产品"))}</h1><p>${esc(t("home.choose_product_body","每个产品都有独立的介绍、安装包和销售套餐。进入产品后再选择对应套餐。"))}</p></div><span class="pill">${products.length} ${esc(t("home.product_count","个产品"))}</span></section><section class="section product-directory" aria-labelledby="product-directory-title"><div class="section-head"><div><p class="eyebrow">${esc(t("section.products","产品"))}</p><h2 id="product-directory-title">${esc(t("home.all_products","全部产品"))}</h2></div></div>${productCards(products)}</section>`;
+function home(){main.innerHTML=renderProductDirectory(state.site,storefrontHelpers())}
+async function productPage(slug){
+ const site=await siteFor(slug);
+ if(state.currentProductSite?.product?.slug!==slug){state.screenshotIndex=0;state.selectedPeriods=0}
+ state.currentProductSite=site;
+ main.innerHTML=renderProductLanding(site,state,storefrontHelpers());
 }
-function productLanding(site){
- const {brand,product,plans,environment}=site,content=product?.content||{};
- if(!product)return empty(t("home.preparing","产品正在准备"),t("home.preparing_body","站长发布产品后会显示在这里。"));
- const pending=!site.translation_ready?`<div class="notice warning">${esc(site.interface_language_only?t("translation.original","商家内容暂时显示原文。"):t("translation.preparing","所选语言的内容正在生成，当前显示原文。"))}</div>`:"";
- const downloadVersion=productVersionSummary(product);
- return `${pending}${environment==="sandbox"?'<div class="notice warning">'+esc(t("home.test_notice","测试环境：支付使用沙箱，不会产生真实扣款。"))+'</div>':""}<nav class="product-breadcrumb" aria-label="${esc(t("product.position","当前位置"))}"><a href="#/home">${esc(t("home.all_products","全部产品"))}</a><span aria-hidden="true">/</span><strong>${esc(product.name)}</strong></nav><section class="hero"><div><p class="eyebrow">${esc(brand.tagline||t("home.software_start","软件，从这里开始"))}</p><h1>${esc(product.name)}</h1><p>${esc(content.summary||brand.description||t("home.summary_fallback","产品正在准备中，欢迎稍后访问。"))}</p><div class="actions">${hasProductDownloads(product)?`<a class="button" href="#/download/${encodeURIComponent(product.slug)}">${esc(t("common.download","下载"))}${downloadVersion&&downloadVersion!=="—"?" · "+esc(downloadVersion):""}</a>`:""}${productDocsStart(product)?`<a class="button secondary" href="#/docs/${encodeURIComponent(product.slug)}/${encodeURIComponent(productDocsStart(product))}">${esc(t("nav.docs","产品文档"))}</a>`:""}<a class="button secondary" href="#/account">${esc(t("common.account_center","进入账号中心"))}</a></div></div><aside class="hero-aside"><div class="large-mark" aria-hidden="true">${brandHeroMark(brand)}</div><p class="eyebrow">${esc(t("product.current","当前产品"))}</p><h2>${esc(product.name)}</h2><p>${esc(t("product.independent_scope","下方介绍、下载和套餐均只属于此产品。"))}</p></aside></section>${content.features?.length?`<section class="section grid">${content.features.map((v,i)=>`<article class="card feature"><p class="eyebrow">0${i+1}</p><h3>${esc(v)}</h3></article>`).join("")}</section>`:""}${content.description||content.requirements?`<section class="card section"><h2>${esc(t("product.about","关于产品"))}</h2>${content.description?`<p>${prose(content.description)}</p>`:""}${content.requirements?`<p class="hint">${esc(t("product.requirements","系统要求"))}：${prose(content.requirements)}</p>`:""}</section>`:""}<section class="section product-plans"><div class="section-head"><div><p class="eyebrow">${esc(product.name)} · ${esc(t("section.plans","套餐"))}</p><h2>${esc(t("plans.for_product","选择 {product} 套餐")).replace("{product}",esc(product.name))}</h2><p class="hint">${esc(t("plans.product_scope","以下套餐只适用于当前产品。"))}</p></div><p class="hint">${esc(t("plans.no_auto","固定期限购买不会自动扣款"))}</p></div>${plans.length?`<div class="grid">${plans.map(plan=>`<article class="card public-plan-card"><p class="eyebrow">${esc(product.name)}</p><h2>${esc(plan.name)}</h2><p class="price">${esc(planPriceSummary(plan))}</p><p class="plan-summary">${esc(plan.summary||t("plans.summary_fallback","购买后立即获得对应期限的软件使用权。"))}</p><ul class="plan-features">${publicPlanBenefits(plan).map(item=>`<li>${esc(item)}</li>`).join("")}</ul><p class="hint">${esc(plan.purchase_type==="perpetual"?term(plan):enabledPurchaseOptions(plan).map(option=>periodLabel(option.periods)).join(" / "))} · ${plan.snapshot.max_devices} ${esc(plan.snapshot.license_model==="floating"?t("common.seat","个同时使用席位"):t("common.device","台设备"))}</p><button class="secondary" data-action="${plan.preview_only?"purchase-unavailable":"begin-checkout"}" data-product="${esc(product.slug)}" data-version="${esc(plan.version_id)}">${esc(plan.preview_only?t("plans.preview","测试预览套餐"):t("plans.choose","选择套餐"))}</button></article>`).join("")}</div>`:empty(t("plans.soon","套餐即将开放"),t("plans.soon_body","商家正在准备销售套餐，可先创建账号。"))}</section>`;
-}
-function home(){main.innerHTML=productDirectory(state.site)}
-async function productPage(slug){const site=await siteFor(slug);main.innerHTML=productLanding(site)}
 async function downloadPage(slug){
  const site=await siteFor(slug),product=site.product,content=product.content;
  const downloads=product.downloads?.length?product.downloads:(content.download_url?[{platform:"universal",source:"external",version:content.version,url:content.download_url}]:[]);
@@ -232,11 +263,11 @@ function docsDirectory(site){
 }
 async function storePolicyPage(key){
  try{const policy=await api("/policies/"+encodeURIComponent(key||""));main.innerHTML=`<section class="public-policy-page"><nav class="product-breadcrumb"><a href="#/home">${esc(t("nav.products","产品"))}</a><span aria-hidden="true">/</span><strong>${esc(policy.title)}</strong></nav><article class="policy-public-document"><h1>${esc(policy.title)}</h1><p class="hint">${esc(t("docs.updated","更新日期"))}：${time(policy.published_at)}</p>${renderPolicyBody(policy.body,policy.title)}</article></section>`}
- catch(error){if(error.status!==404)throw error;main.innerHTML=empty("政策尚未发布","管理员发布后会显示在这里。")}
+ catch(error){if(error.status!==404)throw error;main.innerHTML=empty(t("policy.unpublished","政策尚未发布"),t("policy.unpublished_body","管理员发布后会显示在这里。"))}
 }
 async function docsPage(slug,requested=""){
  const site=await siteFor(slug),product=site.product;
- if(!product){main.innerHTML=empty("没有找到产品文档","请返回产品目录选择其他产品。");return}
+ if(!product){main.innerHTML=empty(t("docs.not_found","没有找到产品文档"),t("docs.not_found_body","请返回产品目录选择其他产品。"));return}
  main.innerHTML=renderDocumentReader(site,product,requested,state.locale);
 }
 
@@ -399,14 +430,68 @@ function updateProductDownloadFields(form,platform){
  url.disabled=!enabled||source!=="external";url.required=enabled&&source==="external";
  size.disabled=!enabled||source!=="external";checksum.disabled=!enabled||source!=="external";
 }
+let productEditorForm=null;
+function releasePreview(shot){
+ if(shot.previewURL){URL.revokeObjectURL(shot.previewURL);shot.previewURL=""}
+}
+function releaseProductEditor(){
+ if(!productEditorForm)return;
+ for(const shot of productEditorForm._screenshots)releasePreview(shot);
+ productEditorForm=null;
+}
+function closeProductEditor(){
+ const form=productEditorForm;
+ if(!form||form.dataset.saving)return;
+ if(formFingerprint(form)!==formBaselines.get(form)&&!window.confirm("当前修改尚未保存，确定离开并放弃修改吗？"))return;
+ const dialog=form.closest("dialog");
+ releaseProductEditor();
+ dialog.close();dialog.replaceChildren();
+ refreshDirtyState();
+ if(form.dataset.draftCreated)void admin("product").catch(error=>toast(error.message));
+}
+function syncScreenshotCaption(input){
+ const shot=input.form._screenshots.find(item=>item.id===input.dataset.screenshotAlt);
+ if(!shot)return;
+ shot.alt=input.value;
+ input.setCustomValidity(Array.from(shot.alt.trim()).length>160?"产品截图说明不能超过 160 个字符":"");
+}
+function renderScreenshotEditorList(form){
+ const list=form.querySelector("[data-product-screenshots-list]");if(!list)return;
+ const items=form._screenshots||[];
+ const addBtn=form.querySelector('[data-action="add-product-screenshot"]');
+ if(addBtn)addBtn.disabled=items.length>=6;
+ if(!items.length){list.innerHTML='<p class="hint">尚未添加展示截图。建议上传 1–6 张软件真实运行界面截图（PNG、JPEG、WebP 或 GIF，单张不超过 8 MB），将在公开产品页首屏橱窗展示。</p>';return}
+ list.innerHTML=`<div class="screenshot-grid">${items.map((item,idx)=>`<div class="screenshot-item" data-screenshot-item="${esc(item.id)}"><div class="screenshot-preview"><img src="${esc(item.previewURL||item.url)}" alt=""></div><input type="text" data-screenshot-alt="${esc(item.id)}" value="${esc(item.alt||"")}" placeholder="界面说明（可选，如：工作台主视图）"><div class="screenshot-item-actions"><span class="hint">#${idx+1}${item.file?` · 待上传 (${esc(formatBytes(item.file.size))})`:""}</span><button type="button" class="small secondary" data-action="remove-product-screenshot" data-id="${esc(item.id)}">移除</button></div></div>`).join("")}</div>`;
+ list.querySelectorAll("[data-screenshot-alt]").forEach(syncScreenshotCaption);
+}
+function stageProductScreenshots(input){
+ const form=input.closest('form[data-form="product"]');if(!form)return;
+ const files=[...(input.files||[])];input.value="";if(!files.length)return;
+ const allowed=["image/png","image/jpeg","image/webp","image/gif"];
+ form._screenshots??=[];
+ for(const file of files){
+  if(form._screenshots.length>=6){toast("产品展示截图最多支持 6 张");break}
+  if(!allowed.includes(file.type)){toast("产品截图只支持 PNG、JPEG、WebP 或 GIF");continue}
+  if(file.size<=0||file.size>8*1024*1024){toast("单张产品截图不能超过 8 MB");continue}
+  const alt=Array.from(file.name.replace(/\.[^.]+$/,"").replace(/[\r\n]/g," ").trim()).slice(0,160).join("");
+  form._screenshots.push({id:operationID(),url:"",alt,file,previewURL:URL.createObjectURL(file)});
+ }
+ editedForms.add(form);refreshDirtyState();renderScreenshotEditorList(form);
+}
 function productEditor(product={}){
  const p={content:{},downloads:[],status:"draft",...product};p.content={...p.content,platform_requirements:{...(p.content?.platform_requirements||{})}};p.downloads=p.downloads||[];
  const nav=productWizardSteps.map((label,index)=>`<button type="button" class="plan-step" data-action="product-step" data-product-step data-step="${index}"><span>${index+1}</span>${esc(label)}</button>`).join("");
  const legacy=p.content.download_url&&!p.downloads.some(item=>item.platform!=="universal")?`<div class="notice warning">这个产品仍在使用旧的通用下载地址。选择并保存至少一个平台后，系统会改用平台安装包。</div>`:"";
+ const screenshotBox=`<div class="screenshot-manager"><div class="screenshot-manager-head"><div><strong>产品界面截图（可选，最多 6 张）</strong></div><div><button type="button" class="small secondary" data-action="add-product-screenshot">添加界面截图</button><input type="file" data-product-screenshot-input accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden></div></div><div data-product-screenshots-list></div></div>`;
+ const uploadBar=`<div class="upload-progress" data-upload-progress hidden><div class="upload-progress-head"><span data-upload-label>正在上传…</span><span class="upload-progress-meta" data-upload-meta></span></div><div class="upload-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="upload-progress-fill" data-upload-fill></div></div></div>`;
  const el=document.getElementById("product-editor");
- el.innerHTML=`<form data-form="product" class="plan-wizard product-wizard" data-step="0" novalidate><input type="hidden" name="id" value="${esc(p.id||"")}"><header class="plan-wizard-header"><div><div class="title-line"><h2 id="product-editor-title">${p.id?"修改软件产品":"创建软件产品"}</h2><span class="pill">${p.id?"编辑":"新建"}</span>${p.id?`<a class="text-link" href="#/admin/product/seo/${esc(p.id)}">搜索优化</a>`:""}</div><p>设置产品资料、平台安装包与发布状态。</p></div><button type="button" class="dialog-close" data-action="close-product" aria-label="关闭">×</button></header><div class="plan-wizard-body"><nav class="plan-steps" aria-label="产品设置步骤">${nav}</nav><div class="plan-wizard-content"><section data-product-pane="0"><h3>基本信息</h3><p class="hint">填写客户在产品目录、介绍页和结账流程中看到的名称。</p>${field("产品名称","name",p.name,"text","required minlength=2 maxlength=160 autofocus")}${field("产品页面简称","slug",p.slug,"text","required pattern=[a-z0-9-]+ maxlength=80 placeholder=例如：test-editor")}${field("一句话介绍","summary",p.content.summary,"text","maxlength=500 placeholder=用一句话说明这个软件解决什么问题")}</section><section data-product-pane="1" hidden><h3>产品介绍</h3><p class="hint">介绍和功能会显示在公开产品页；不同语言由系统设置中的 DeepL 自动处理。</p>${area("详细介绍","description",p.content.description,"maxlength=16000 rows=7")}${area("核心功能（每行一项）","features",p.content.features?.join("\n")||"","maxlength=6030 rows=7 placeholder=例如：跨设备同步")}${area("通用系统要求（可选）","requirements",p.content.requirements,"maxlength=4000 rows=4 placeholder=适用于全部平台的共同要求；各平台要求在后续步骤填写")}</section><section data-product-pane="2" hidden><h3>平台与安装包</h3><p class="hint">只启用实际提供的平台。每个平台分别填写系统要求、版本号、安装包、文件大小和校验值。</p>${legacy}<div class="platform-download-grid">${downloadPlatforms.map(platform=>productDownloadEditor(platform,p)).join("")}</div></section><section data-product-pane="3" hidden><h3>发布设置</h3><p class="hint">草稿只在后台可见；发布后客户可以访问介绍页，并下载已启用的平台版本。</p>${field("产品版本备注（可选）","version",p.content.version,"text","maxlength=80 placeholder=例如：2026 秋季版")}<label>展示状态<select name="status"><option value="draft" ${p.status==="draft"?"selected":""}>草稿</option><option value="published" ${p.status==="published"?"selected":""}>发布</option><option value="archived" ${p.status==="archived"?"selected":""}>下架</option></select></label><div class="notice">安装包会按平台单独保存。未启用的平台不会出现在客户下载页。</div></section></div></div><footer class="plan-wizard-footer"><div><span data-product-progress>基本信息 · 1 / 4</span>${formError}</div><div class="actions"><button type="button" class="secondary" data-action="close-product">取消</button><button>保存产品</button></div></footer></form>`;
+ releaseProductEditor();
+ el.oncancel=event=>{event.preventDefault();closeProductEditor()};
+ el.innerHTML=`<form data-form="product" class="plan-wizard product-wizard" data-step="0" novalidate><input type="hidden" name="id" value="${esc(p.id||"")}"><header class="plan-wizard-header"><div><div class="title-line"><h2 id="product-editor-title">${p.id?"修改软件产品":"创建软件产品"}</h2><span class="pill">${p.id?"编辑":"新建"}</span>${p.id?`<a class="text-link" href="#/admin/product/seo/${esc(p.id)}">搜索优化</a>`:""}</div><p>设置产品资料、界面截图、平台安装包与发布状态。</p></div><button type="button" class="dialog-close" data-action="close-product" aria-label="关闭">×</button></header><div class="plan-wizard-body"><nav class="plan-steps" aria-label="产品设置步骤">${nav}</nav><div class="plan-wizard-content"><section data-product-pane="0"><h3>基本信息</h3><p class="hint">填写客户在产品目录、介绍页和结账流程中看到的名称。</p>${field("产品名称","name",p.name,"text","required minlength=2 maxlength=160 autofocus")}${field("产品页面简称","slug",p.slug,"text","required pattern=[a-z0-9-]+ maxlength=80 placeholder=例如：test-editor")}${field("一句话介绍","summary",p.content.summary,"text","maxlength=500 placeholder=用一句话说明这个软件解决什么问题")}</section><section data-product-pane="1" hidden><h3>产品介绍</h3><p class="hint">介绍、界面截图和功能会显示在公开产品页；不同语言由系统设置中的 DeepL 自动处理。</p>${screenshotBox}${area("详细介绍","description",p.content.description,"maxlength=16000 rows=7")}${area("核心功能（每行一项）","features",p.content.features?.join("\n")||"","maxlength=6030 rows=7 placeholder=例如：跨设备同步")}${area("通用系统要求（可选）","requirements",p.content.requirements,"maxlength=4000 rows=4 placeholder=适用于全部平台的共同要求；各平台要求在后续步骤填写")}</section><section data-product-pane="2" hidden><h3>平台与安装包</h3><p class="hint">只启用实际提供的平台。每个平台分别填写系统要求、版本号、安装包、文件大小和校验值。</p>${legacy}<div class="platform-download-grid">${downloadPlatforms.map(platform=>productDownloadEditor(platform,p)).join("")}</div></section><section data-product-pane="3" hidden><h3>发布设置</h3><p class="hint">草稿只在后台可见；发布后客户可以访问介绍页，并下载已启用的平台版本。</p>${field("产品版本备注（可选）","version",p.content.version,"text","maxlength=80 placeholder=例如：2026 秋季版")}<label>展示状态<select name="status"><option value="draft" ${p.status==="draft"?"selected":""}>草稿</option><option value="published" ${p.status==="published"?"selected":""}>发布</option><option value="archived" ${p.status==="archived"?"selected":""}>下架</option></select></label><div class="notice">安装包会按平台单独保存。未启用的平台不会出现在客户下载页。</div></section></div></div><footer class="plan-wizard-footer"><div><span data-product-progress>基本信息 · 1 / 4</span>${uploadBar}${formError}</div><div class="actions"><button type="button" class="secondary" data-action="close-product">取消</button><button>保存产品</button></div></footer></form>`;
  if(!el.open)el.showModal();
- const form=el.querySelector("form");form._documentImages=new Map();downloadPlatforms.forEach(platform=>updateProductDownloadFields(form,platform.key));showProductWizardStep(form,0);
+ const form=el.querySelector("form");form._documentImages=new Map();form._screenshots=validProductScreenshots(p).map(shot=>({id:operationID(),url:shot.url,alt:shot.alt,file:null,previewURL:""}));renderScreenshotEditorList(form);downloadPlatforms.forEach(platform=>updateProductDownloadFields(form,platform.key));showProductWizardStep(form,0);
+ productEditorForm=form;
+ formBaselines.set(form,formFingerprint(form));
 }
 function planList(plans,licenseContext,products=[]){
  if(!plans.length)return empty("还没有套餐","先创建产品，再添加销售套餐。");
@@ -414,7 +499,7 @@ function planList(plans,licenseContext,products=[]){
  const controls=p=>`<button class="small secondary" data-action="edit-plan" data-id="${esc(p.id)}">编辑</button><button class="small secondary" data-action="open-plan-versions" data-id="${esc(p.id)}" data-name="${esc(p.name)}">历史版本</button><button class="small" data-action="publish-plan" data-id="${esc(p.id)}" data-version="${esc(p.version_id)}">发布测试版</button><button class="small danger" data-action="archive-plan" data-id="${esc(p.id)}">下架</button>`;
  const strategy=p=>{const custom=licenseContext?.external?.mappings?.find(v=>v.version_id===p.version_id&&v.environment==="sandbox"&&licenseContext.external.bindings.some(b=>b.product_id===p.product_id&&b.environment==="sandbox"&&b.provider==="custom_http"&&b.connection_id===v.connection_id));if(custom)return "自定义 · "+custom.product_ref+" / "+custom.plan_ref;const mapping=licenseContext?.mappings.find(v=>v.version_id===p.version_id);const policy=mapping&&licenseContext?.policies.find(v=>v.id===mapping.policy_id);return policy?licenseContext.policyLabel(policy):mapping?"原策略不可用，请重新绑定":"待绑定授权（仅预览）"};
  const productName=p=>products.find(product=>product.id===p.product_id)?.name||"未知产品";
- return `<div class="desktop-plans">${table(["产品","套餐","价格","授权配置","版本","状态","操作"],plans.map(p=>`<tr><td>${esc(productName(p))}</td><td><strong>${esc(p.name)}</strong></td><td>${esc(planPriceSummary(p))}</td><td>${esc(strategy(p))}</td><td>v${p.version}</td><td><span class="pill ${p.published?"":"gray"}">${status(p)}</span></td><td><div class="actions">${controls(p)}</div></td></tr>`))}</div><div class="mobile-plans">${plans.map(p=>`<article class="plan-card"><div class="plan-card-heading"><h2>${esc(p.name)}</h2><span class="pill ${p.published?"":"gray"}">${status(p)}</span></div><p class="hint">${esc(productName(p))}</p><p class="plan-price">${esc(planPriceSummary(p))}</p><p class="plan-meta">${esc(strategy(p))} · 销售版本 v${p.version}</p><div class="actions">${controls(p)}</div></article>`).join("")}</div>`;
+ return `<div class="desktop-plans">${table(["产品","套餐","价格","授权配置","版本","状态","操作"],plans.map(p=>`<tr><td>${esc(productName(p))}</td><td><strong>${esc(p.name)}</strong>${p.featured?' <span class="pill">推荐</span>':""}</td><td>${esc(planPriceSummary(p))}</td><td>${esc(strategy(p))}</td><td>v${p.version}</td><td><span class="pill ${p.published?"":"gray"}">${status(p)}</span></td><td><div class="actions">${controls(p)}</div></td></tr>`))}</div><div class="mobile-plans">${plans.map(p=>`<article class="plan-card"><div class="plan-card-heading"><h2>${esc(p.name)}</h2><span class="pill ${p.published?"":"gray"}">${status(p)}</span></div><p class="hint">${esc(productName(p))}${p.featured?" · 推荐套餐":""}</p><p class="plan-price">${esc(planPriceSummary(p))}</p><p class="plan-meta">${esc(strategy(p))} · 销售版本 v${p.version}</p><div class="actions">${controls(p)}</div></article>`).join("")}</div>`;
 }
 function stageDocumentImage(input){
  const file=input.files?.[0],form=input.closest('form[data-form="product"]');if(!file||!form)return;
@@ -434,7 +519,7 @@ function stageDocumentImage(input){
 document.addEventListener("change",async event=>{
  if(event.target.matches('[data-settings-section]')){if(!confirmDiscardChanges()){event.target.value=routeParts()[2]||'payments';return}navigate('admin/settings/'+event.target.value)}
  if(event.target.matches("[data-admin-section]")){if(!confirmDiscardChanges()){event.target.value=event.target.querySelector('option[selected]')?.value||"overview";return}navigate("admin/"+event.target.value)}
- if(event.target.matches("[data-language]")){if(!confirmDiscardChanges()){event.target.value=state.locale;return}state.locale=event.target.value;await prepareInterfaceLocale(state.locale);localStorage.setItem("launch_locale",state.locale);applyInterfaceLocale(state.locale);if(changePublicLanguage(state.locale))return;await render()}
+ if(event.target.matches("[data-language]")){if(!confirmDiscardChanges()){event.target.value=state.locale;return}state.locale=event.target.value;await prepareInterfaceLocale(state.locale);if(document.body.classList.contains("admin-view"))await ensureAdminTranslator();localStorage.setItem("launch_locale",state.locale);applyInterfaceLocale(state.locale);if(changePublicLanguage(state.locale))return;await render()}
  if(event.target.matches('[name="resend_encryption"]')){const port=event.target.form?.elements.namedItem("resend_port");if(port)port.value=event.target.value==="implicit_tls"?"465":"587"}
  if(event.target.matches('[name="resend_port"]')){const encryption=event.target.form?.elements.namedItem("resend_encryption");if(encryption)encryption.value=["465","2465"].includes(event.target.value)?"implicit_tls":"starttls"}
  if(event.target.matches('form[data-form="transport-settings"] [name="mode"]')){const form=event.target.form;const input=form?.elements.namedItem("public_url");if(input){try{const target=new URL(input.value);target.protocol=event.target.value+":";if(event.target.value==="https"&&target.port==="80")target.port="";if(event.target.value==="http"&&target.port==="443")target.port="";input.value=target.origin}catch{}}const button=form?.querySelector('button[type="submit"]');if(button)button.textContent=`保存并${event.target.value===form.dataset.currentMode?"应用":"切换到"} ${event.target.value.toUpperCase()}`}
@@ -442,21 +527,35 @@ document.addEventListener("change",async event=>{
  if(event.target.matches('form[data-form="plan"] [name="currency"]')){const badge=event.target.form.querySelector("[data-plan-currency]");if(badge)badge.textContent=event.target.value.toUpperCase()}
  if(event.target.matches('[data-platform-card] input[type="checkbox"], [data-platform-card] select')){const card=event.target.closest("[data-platform-card]");if(card)updateProductDownloadFields(event.target.form,card.dataset.platformCard)}
  if(event.target.matches('[data-document-image-input]'))stageDocumentImage(event.target);
- if(event.target.matches('form[data-form="checkout"] [name="purchase_periods"]')){const price=document.querySelector("[data-checkout-price]");const duration=document.querySelector("[data-checkout-duration]");if(price)price.textContent=moneyMinor(event.target.form.dataset.currency,Number(event.target.dataset.amount));if(duration)duration.textContent=periodLabel(Number(event.target.value))}
+ if(event.target.matches('[data-product-screenshot-input]'))stageProductScreenshots(event.target);
+
+ if(event.target.matches('form[data-form="checkout"] :is([name="purchase_periods"],[name="provider"])')){
+  event.target.form.querySelector(".checkout-recovery")?.remove();
+ }
+ if(event.target.matches('form[data-form="checkout"] input[type="radio"][name="purchase_periods"]:checked')){
+  const {form,value,dataset}=event.target;
+  const path=checkoutPath(form.elements.product_slug.value,form.elements.plan_version_id.value,value);
+  history.replaceState(history.state,"","#/"+path);
+  const price=document.querySelector("[data-checkout-price]");
+  const duration=document.querySelector("[data-checkout-duration]");
+  if(price)price.textContent=moneyMinor(form.dataset.currency,Number(dataset.amount));
+  if(duration)duration.textContent=periodLabel(Number(value));
+ }
  if(event.target.matches('form[data-form="sale-quote"] [name="action"], form[data-form="sale-quote"] [name="plan_version_id"]'))updateSaleQuoteForm(event.target.form);
 });
 async function admin(tab="overview"){
  if(!state.user){authPage("login");return}if(state.user.role==="customer"){main.innerHTML=empty("无法访问","当前账号没有后台权限。");return}
+ await ensureAdminTranslator();
  if(tab==="connections")tab="settings";
  const allowed=allowedAdminTabs(state.user.role);if(!adminTabs[tab]||!allowed.includes(tab))tab=state.user.role==="support"?"users":"overview";
- main.innerHTML=`<div class="layout">${adminNavigation(tab)}${workspaceAccountMenu(state.user,state.locale)}<section class="workspace"><div class="loading">正在加载…</div></section></div>`;
+ main.innerHTML=`<div class="layout">${adminNavigation(tab)}${workspaceAccountMenu(state.user,state.locale)}<section class="workspace"><div class="loading">${esc(t("common.loading","正在加载…"))}</div></section></div>`;
  const content=main.querySelector(".workspace");
- if(["ai-assistant","ai-tasks","ai-schedules","ai-models","ai-mcp","ai-operations"].includes(tab)){state.aiCleanup=await mountAI(content,{api,uploadAPI,tab,conversationID:routeParts()[2]||"",toast});return}
- if(tab==="documents"){state.documentsCleanup=await mountDocuments(content,{api,uploadAPI,locale:state.locale,toast});return}
- if(tab==="sales"){await mountSalesAnalytics(content,{api,locale:state.locale,confirmDiscardChanges});return}
- if(tab==="product"&&routeParts()[2]==="seo"){await mountSEOSettings(content,{api,locale:state.locale,productID:routeParts()[3],confirmDiscardChanges,onSaved:markFormSaved,toast});return}
- if(tab==="integration"){await integrationWizard(content,api);return}
- if(tab==="integration-ai"){await integrationAssistant(content,api);return}
+ if(["ai-assistant","ai-tasks","ai-schedules","ai-models","ai-mcp","ai-operations"].includes(tab)){const {mountAI}=await import('/assets/ai-workspace.js');state.aiCleanup=await mountAI(content,{api,uploadAPI,tab,conversationID:routeParts()[2]||"",toast});return}
+ if(tab==="documents"){const {mountDocuments}=await import('/assets/documents.js');state.documentsCleanup=await mountDocuments(content,{api,uploadAPI,locale:state.locale,toast});return}
+ if(tab==="sales"){const {mountSalesAnalytics}=await import('/assets/sales-analytics.js');await mountSalesAnalytics(content,{api,locale:state.locale,confirmDiscardChanges});return}
+ if(tab==="product"&&routeParts()[2]==="seo"){const {mountSEOSettings}=await import('/assets/seo-settings.js');await mountSEOSettings(content,{api,locale:state.locale,productID:routeParts()[3],confirmDiscardChanges,onSaved:markFormSaved,toast});return}
+ if(tab==="integration"){const {integrationWizard}=await import("/assets/integration.js");await integrationWizard(content,api);return}
+ if(tab==="integration-ai"){const {integrationAssistant}=await import("/assets/integration-assistant.js");await integrationAssistant(content,api);return}
  if(["orders","refunds","operations"].includes(tab)){await commerceAdmin(content,tab);return}
 	if(tab==="readiness"){await readinessView(content);return}
 	if(tab==="translations"){await translationsView(content);return}
@@ -477,7 +576,7 @@ async function admin(tab="overview"){
   content.innerHTML=`<div class="section-head"><h1>销售套餐</h1><div class="actions">${state.licenseContext.licensing?'<button class="secondary" data-action="refresh-license-catalog">刷新授权策略</button>':""}<button data-action="new-plan" ${state.admin.products.length?"":"disabled"}>创建套餐</button></div></div>${saveWarning}<p><a href="#/admin/settings/licensing">选择 Licentivo 或自定义授权系统，并配置商品映射</a></p>${planLicenseNotice(state.licenseContext)}<p class="hint">每个套餐先选择所属软件产品。套餐名称请使用 ${esc(sourceName)}；保存后${translation.configured?"会自动翻译":"将在连接 DeepL 后翻译"}。编辑会创建新版本，旧价格不会被改写。</p>${planList(state.admin.plans,state.licenseContext,state.admin.products)}<dialog id="plan-editor" class="plan-editor-dialog" aria-labelledby="plan-editor-title"></dialog><dialog id="plan-versions-dialog" class="action-dialog wide-dialog" aria-labelledby="plan-versions-title"></dialog><dialog id="plan-version-detail-dialog" class="action-dialog" aria-labelledby="plan-version-detail-title"></dialog><div class="actions"><a href="/?preview=sandbox#/home" target="_blank" rel="noopener">查看测试预览 ↗</a></div>`;return;
  }
  if(tab==="users"){
-
+  const {mountCustomerManagement}=await import("/assets/customer-management.js");
   state.customerList=mountCustomerManagement(content,{api,time,money,canManage:state.user.role==="admin"});
   if(state.user.role==="admin"){
    content.insertAdjacentHTML("beforeend",`<dialog id="user-status-dialog" class="action-dialog"><form data-form="user-status"><input type="hidden" name="user_id"><input type="hidden" name="status"><div class="section-head"><h2 data-user-status-title>账号操作</h2><button type="button" class="text-link" data-action="close-user-status">关闭</button></div><p class="hint" data-user-status-message></p>${field("操作原因","reason","","text","required minlength=2 maxlength=500 autofocus")}${formError}<div class="actions"><button data-user-status-submit>确认</button><button type="button" class="secondary" data-action="close-user-status">取消</button></div></form></dialog>`);
@@ -542,7 +641,7 @@ function planEditor(plan={}){
    <section data-plan-pane="2" hidden><h3>授权系统</h3><p class="hint">自定义授权可先保存草稿，再到 <a href="#/admin/settings/licensing">授权系统</a> 配置商品与套餐映射。</p><p class="hint">选择付款成功后实际发放的软件授权。设备数、功能和离线规则均从 Licentivo 读取。</p><div class="plan-license-picker" data-plan-license-picker>${planPolicyPicker(context,selectedPolicy?.id||"",savedMapping)}</div></section>
    <section data-plan-pane="3" hidden><h3>套餐介绍</h3><p class="hint">这些内容会显示在公开产品页，帮助客户理解套餐包含什么。</p>${area("套餐包含内容（每行一项）","highlights",p.highlights?.join("\n")||"","maxlength=2000 rows=8 placeholder=例如：支持 3 台设备")}</section>
    <section data-plan-pane="4" hidden><h3>启用与续费</h3><p class="hint">保存后仍需发布测试版或正式版，客户才会看到新版本。</p>
-    <label class="check"><input type="checkbox" name="allow_purchase" ${p.allow_purchase?"checked":""}>允许新客户购买</label><label class="check"><input type="checkbox" name="allow_renewal" ${p.allow_renewal?"checked":""}>允许已有客户续费</label>
+    <label class="check"><input type="checkbox" name="allow_purchase" ${p.allow_purchase?"checked":""}>允许新客户购买</label><label class="check"><input type="checkbox" name="allow_renewal" ${p.allow_renewal?"checked":""}>允许已有客户续费</label><label class="check"><input type="checkbox" name="featured" ${p.featured?"checked":""}>设为推荐套餐（在公开产品页高亮展示）</label>
     <div data-plan-upgrade ${perpetual?"":"hidden"}>${field("永久套餐固定升级价（可留空）","upgrade_price",p.permanent_upgrade_minor?decimal({currency:p.currency,amount_minor:p.permanent_upgrade_minor}):"","text",`inputmode=decimal ${perpetual?"":"disabled"}`)}</div><div class="notice" data-plan-save-note></div>
    </section>
   </div></div>
@@ -586,16 +685,18 @@ async function savePlanForm(form,values){
   upgrade=perpetual&&values.upgrade_price?parsePrice(values.upgrade_price,currency):null;
   if(upgrade!==null&&(upgrade<=0||upgrade>amount))throw new Error("永久套餐固定升级价必须大于 0，且不能超过套餐价格");
  }catch(error){showPlanWizardStep(form,4);throw error}
- const result=await savePlanWithLicensing(api,{id:values.id,product_id:values.product_id,version:Number(values.version),name:values.name,summary:values.summary,highlights:(values.highlights||"").split("\n").map(value=>value.trim()).filter(Boolean),currency,amount_minor:amount,purchase_options:purchaseOptions,permanent_upgrade_minor:upgrade,purchase_type:perpetual?"perpetual":"fixed_term",term_unit:perpetual?null:"month",term_count:perpetual?null:1,allow_purchase:values.allow_purchase==="on",allow_renewal:values.allow_renewal==="on"},policy);
+ const result=await savePlanWithLicensing(api,{id:values.id,product_id:values.product_id,version:Number(values.version),name:values.name,summary:values.summary,highlights:(values.highlights||"").split("\n").map(value=>value.trim()).filter(Boolean),featured:values.featured==="on",currency,amount_minor:amount,purchase_options:purchaseOptions,permanent_upgrade_minor:upgrade,purchase_type:perpetual?"perpetual":"fixed_term",term_unit:perpetual?null:"month",term_count:perpetual?null:1,allow_purchase:values.allow_purchase==="on",allow_renewal:values.allow_renewal==="on"},policy);
  state.planSaveWarning=result.mappingError?`套餐“${values.name}”的草稿已保存，但授权绑定失败：${result.mappingError}。请检查授权连接，再编辑草稿绑定策略后发布。`:"";
  toast(result.mapped?"套餐已保存，并已绑定 Licentivo 策略":result.mappingError?"草稿已保存，授权绑定待处理":"套餐草稿已保存，请配置所选授权系统的套餐映射");
  await admin("plans");
 }
 
-async function render(){if(state.aiCleanup){state.aiCleanup();state.aiCleanup=null}if(state.documentsCleanup){try{await state.documentsCleanup();state.documentsCleanup=null}catch(error){toast(error.message);return}}if(migratePublicHash(state.locale))return;try{await renderPage()}finally{updatePublicLinks(document,state.locale);translateAdmin(document,state.locale)}}
+let initialRender=true;
+async function render(){if(state.aiCleanup){state.aiCleanup();state.aiCleanup=null}if(state.documentsCleanup){try{await state.documentsCleanup();state.documentsCleanup=null}catch(error){toast(error.message);return}}if(migratePublicHash(state.locale))return;try{await renderPage()}finally{initialRender=false;updatePublicLinks(document,state.locale);adminTranslator?.(document,state.locale)}}
 async function renderPage(){
 	clearInterval(state.poll);
- window.scrollTo(0,0);
+ const preserveSSR=initialRender&&Boolean(pathLocale())&&!main.querySelector(":scope > .loading");
+ if(!preserveSSR)window.scrollTo(0,0);
  const hash=location.hash.slice(1);
  if(hash.startsWith("action=")){
   const params=new URLSearchParams(hash);state.linkToken=params.get("token");state.linkAction=params.get("action");history.replaceState(null,"",location.pathname+location.search+"#/email-link");
@@ -603,12 +704,12 @@ async function renderPage(){
  const returnedOrder=new URLSearchParams(location.search).get("checkout");
  if(returnedOrder){const search=new URLSearchParams(location.search);search.delete("checkout");search.delete("token");search.delete("PayerID");history.replaceState(null,"",location.pathname+(search.size?"?"+search:"")+"#/order/"+encodeURIComponent(returnedOrder))}
  const route=routeParts();
- main.innerHTML='<div class="loading" role="status">正在加载…</div>';
+ if(!preserveSSR)main.innerHTML=`<div class="loading" role="status">${esc(t("common.loading","正在加载…"))}</div>`;
  try{
   await refresh();document.body.classList.toggle("admin-view",route[0]==="admin"&&Boolean(state.user)&&state.user.role!=="customer");document.body.dataset.page=route[0]||"home";nav();
   if(!state.site.installed){setup();return}
   if(state.user?.password_change_required){initialPasswordChange();return}
-  switch(route[0]){case "setup":setup();break;case "login":case "register":case "forgot":authPage(route[0]);break;case "email-link":if(state.linkToken)emailLink();else main.innerHTML=empty(t("error.link_closed","链接已关闭"),t("error.link_closed_body","请重新打开邮件中的链接。"));break;case "product":await productPage(route[1]);break;case "download":await downloadPage(route[1]);break;case "docs":route[1]?await docsPage(route[1],route[2]):docsDirectory(state.site);break;case "policies":await storePolicyPage(route[1]);break;case "account":await account();break;case "admin":await admin(route[1]);break;case "checkout":await checkoutPage(route[1],route[2]);break;case "order":await orderPage(route[1]);break;case "change":await changePage(route[1],route[2]);break;case "devices":await devicesPage(route[1],route[2]);break;default:home()}
+  switch(route[0]){case "setup":setup();break;case "login":case "register":case "forgot":authPage(route[0]);break;case "email-link":if(state.linkToken)emailLink();else main.innerHTML=empty(t("error.link_closed","链接已关闭"),t("error.link_closed_body","请重新打开邮件中的链接。"));break;case "product":await productPage(route[1]);break;case "download":await downloadPage(route[1]);break;case "docs":route[1]?await docsPage(route[1],route[2]):docsDirectory(state.site);break;case "policies":await storePolicyPage(route[1]);break;case "account":await account();break;case "admin":await admin(route[1]);break;case "checkout":await checkoutPage(route[1],route[2],route[3]);break;case "order":await orderPage(route[1]);break;case "change":await changePage(route[1],route[2]);break;case "devices":await devicesPage(route[1],route[2]);break;default:home()}
  }catch(error){main.innerHTML=`<section class="panel wide"><h1>${esc(t("error.service_preparing","服务正在准备"))}</h1><p>${esc(error.message)}</p></section>`}
 }
 function parsePrice(value,currency){const count=digits(currency);const pattern=new RegExp("^\\d+(?:\\.\\d{1,"+Math.max(count,1)+"})?$");if((count===0&&!/^\d+$/.test(value))||(count>0&&!pattern.test(value)))throw new Error("请填写有效价格，检查小数位数");const [whole,part=""]=value.split(".");const amount=BigInt(whole)*10n**BigInt(count)+BigInt(part.padEnd(count,"0")||"0");if(amount>BigInt(Number.MAX_SAFE_INTEGER))throw new Error("价格超出可提交范围");return Number(amount)}
@@ -617,41 +718,64 @@ async function saveProductForm(form,values){
  const stagedStatus=original?.status||"draft",legacyURL=enabled.length?"":original?.content?.download_url||"";
  const platformRequirements={};
  for(const platform of enabled){platformRequirements[platform.key]=form.elements.namedItem(`${platform.key}_requirements`).value.trim()}
- const payload={id:values.id,name:values.name,slug:values.slug,status:stagedStatus,content:{summary:values.summary,description:values.description,features:values.features.split("\n").map(value=>value.trim()).filter(Boolean),requirements:values.requirements,platform_requirements:platformRequirements,installation_guide:original?.content?.installation_guide||"",upgrade_guide:original?.content?.upgrade_guide||"",uninstall_guide:original?.content?.uninstall_guide||"",troubleshooting_guide:original?.content?.troubleshooting_guide||"",terms_of_service:original?.content?.terms_of_service||"",privacy_policy:original?.content?.privacy_policy||"",refund_policy:original?.content?.refund_policy||"",invoice_guide:original?.content?.invoice_guide||"",legal_tax_notice:original?.content?.legal_tax_notice||"",download_url:legacyURL,version:values.version}};
+ for(const shot of form._screenshots||[]){const altInput=form.querySelector(`[data-screenshot-alt="${shot.id}"]`);if(altInput)shot.alt=altInput.value.trim()}
+ const existingScreenshots=(form._screenshots||[]).filter(shot=>!shot.file&&shot.url).map(shot=>({url:shot.url,alt:shot.alt}));
+ const pendingScreenshots=(form._screenshots||[]).filter(shot=>Boolean(shot.file));
+ const payload={id:values.id,name:values.name,slug:values.slug,status:stagedStatus,content:{summary:values.summary,description:values.description,features:values.features.split("\n").map(value=>value.trim()).filter(Boolean),screenshots:existingScreenshots,requirements:values.requirements,platform_requirements:platformRequirements,installation_guide:original?.content?.installation_guide||"",upgrade_guide:original?.content?.upgrade_guide||"",uninstall_guide:original?.content?.uninstall_guide||"",troubleshooting_guide:original?.content?.troubleshooting_guide||"",terms_of_service:original?.content?.terms_of_service||"",privacy_policy:original?.content?.privacy_policy||"",refund_policy:original?.content?.refund_policy||"",invoice_guide:original?.content?.invoice_guide||"",legal_tax_notice:original?.content?.legal_tax_notice||"",download_url:legacyURL,version:values.version}};
  const imageFields=productDocumentFields.filter(item=>item.group==="help").map(item=>item.field),stagedImages=[...(form._documentImages||new Map())].filter(([token])=>imageFields.some(field=>String(payload.content[field]||"").includes(`upload:${token}`)));
- let saved;
- if(!values.id&&stagedImages.length){
-  const initial=JSON.parse(JSON.stringify(payload));initial.status="draft";
-  for(const field of imageFields)initial.content[field]=String(initial.content[field]||"").replace(/^!\[[^\]\r\n]{0,160}\]\(upload:[A-Za-z0-9-]+\)\s*$/gm,"").trim();
-  saved=await api("/admin/product","PUT",initial);payload.id=saved.id;
- }else if(!values.id||!stagedImages.length){saved=await api("/admin/product","PUT",payload)}else{saved={id:values.id}}
- if(stagedImages.length){
-  for(const [token,file] of stagedImages){const body=new FormData();body.append("file",file,file.name);const image=await uploadAPI(`/admin/products/${encodeURIComponent(saved.id)}/document-images`,body);for(const field of imageFields)payload.content[field]=String(payload.content[field]||"").replaceAll(`upload:${token}`,image.url)}
-  payload.id=saved.id;saved=await api("/admin/product","PUT",payload);
- }
- for(const platform of downloadPlatforms){
-  const active=form.elements.namedItem(`${platform.key}_enabled`)?.checked,existing=(original?.downloads||[]).find(item=>item.platform===platform.key),path=`/admin/products/${encodeURIComponent(saved.id)}/downloads/${encodeURIComponent(platform.key)}`;
-  if(!active){if(existing)await api(path,"DELETE");continue}
-  const version=form.elements.namedItem(`${platform.key}_version`).value.trim(),source=form.elements.namedItem(`${platform.key}_source`).value;
-  if(source==="external"){
-   const sizeValue=form.elements.namedItem(`${platform.key}_size_bytes`).value.trim(),sizeBytes=sizeValue?Number(sizeValue):0;
-   if(!Number.isSafeInteger(sizeBytes)||sizeBytes<0)throw new Error(`${platform.label} 文件大小必须是有效的非负字节数`);
-   await api(path,"PUT",{source:"external",version,url:form.elements.namedItem(`${platform.key}_url`).value.trim(),size_bytes:sizeBytes,sha256:form.elements.namedItem(`${platform.key}_sha256`).value.trim().toLowerCase()});
-  }else{
-   const file=form.elements.namedItem(`${platform.key}_file`).files[0];
-   if(file){const body=new FormData();body.append("version",version);body.append("file",file,file.name);await uploadAPI(path,body)}
-   else if(existing?.source==="upload"){await api(path,"PUT",{source:"retain",version,url:""})}
-   else throw new Error(`请为 ${platform.label} 选择安装包`);
+ const hasStagedMedia=stagedImages.length>0||pendingScreenshots.length>0;
+ try{
+  let saved;
+  if(!values.id&&hasStagedMedia){
+   const initial=JSON.parse(JSON.stringify(payload));initial.status="draft";
+   for(const field of imageFields)initial.content[field]=String(initial.content[field]||"").replace(/^!\[[^\]\r\n]{0,160}\]\(upload:[A-Za-z0-9-]+\)\s*$/gm,"").trim();
+   saved=await api("/admin/product","PUT",initial);payload.id=saved.id;
+  }else if(!values.id||!hasStagedMedia){saved=await api("/admin/product","PUT",payload)}else{saved={id:values.id}}
+  // Retrying after a file or publication failure must update this same draft.
+  if(!values.id){
+   form.elements.namedItem("id").value=saved.id;
+   form.dataset.draftCreated="true";
   }
+  if(hasStagedMedia){
+   for(const [token,file] of stagedImages){const body=new FormData();body.append("file",file,file.name);const image=await uploadAPI(`/admin/products/${encodeURIComponent(saved.id)}/document-images`,body,(loaded,total)=>updateFormUploadProgress(form,`上传文档图片 · ${file.name}`,loaded,total));for(const field of imageFields)payload.content[field]=String(payload.content[field]||"").replaceAll(`upload:${token}`,image.url)}
+   for(const shot of form._screenshots||[]){
+    if(!shot.file)continue;
+    const body=new FormData();body.append("file",shot.file,shot.file.name);
+    const image=await uploadAPI(`/admin/products/${encodeURIComponent(saved.id)}/document-images`,body,(loaded,total)=>updateFormUploadProgress(form,`上传界面截图 · ${shot.file.name}`,loaded,total));
+    shot.url=image.url;shot.file=null;
+   }
+   payload.content.screenshots=(form._screenshots||[]).filter(shot=>Boolean(shot.url)).map(shot=>({url:shot.url,alt:shot.alt}));
+   payload.id=saved.id;saved=await api("/admin/product","PUT",payload);
+  }
+  for(const platform of downloadPlatforms){
+   const active=form.elements.namedItem(`${platform.key}_enabled`)?.checked,existing=(original?.downloads||[]).find(item=>item.platform===platform.key),path=`/admin/products/${encodeURIComponent(saved.id)}/downloads/${encodeURIComponent(platform.key)}`;
+   if(!active){if(existing)await api(path,"DELETE");continue}
+   const version=form.elements.namedItem(`${platform.key}_version`).value.trim(),source=form.elements.namedItem(`${platform.key}_source`).value;
+   if(source==="external"){
+    const sizeValue=form.elements.namedItem(`${platform.key}_size_bytes`).value.trim(),sizeBytes=sizeValue?Number(sizeValue):0;
+    if(!Number.isSafeInteger(sizeBytes)||sizeBytes<0)throw new Error(`${platform.label} 文件大小必须是有效的非负字节数`);
+    await api(path,"PUT",{source:"external",version,url:form.elements.namedItem(`${platform.key}_url`).value.trim(),size_bytes:sizeBytes,sha256:form.elements.namedItem(`${platform.key}_sha256`).value.trim().toLowerCase()});
+   }else{
+    const file=form.elements.namedItem(`${platform.key}_file`).files[0];
+    if(file){const body=new FormData();body.append("version",version);body.append("file",file,file.name);await uploadAPI(path,body,(loaded,total)=>updateFormUploadProgress(form,`上传 ${platform.label} 安装包 · ${file.name}`,loaded,total))}
+    else if(existing?.source==="upload"){await api(path,"PUT",{source:"retain",version,url:""})}
+    else throw new Error(`请为 ${platform.label} 选择安装包`);
+   }
+  }
+  if(stagedStatus!==requestedStatus){payload.id=saved.id;payload.status=requestedStatus;saved=await api("/admin/product","PUT",payload)}
+  return saved;
+ }finally{
+  updateFormUploadProgress(form,null);
  }
- if(stagedStatus!==requestedStatus){payload.id=saved.id;payload.status=requestedStatus;saved=await api("/admin/product","PUT",payload)}
- return saved;
 }
 document.addEventListener("submit",async event=>{
  const form=event.target.closest("form[data-form]");if(!form)return;event.preventDefault();
+ if(form.inert)return;
  if(form.dataset.form==="plan"&&(form.dataset.saving||form.dataset.refreshing))return;
  if(form.dataset.form==="plan"){const invalid=[...form.querySelectorAll("input,select,textarea")].find(control=>!control.disabled&&!control.checkValidity());if(invalid){const pane=invalid.closest("[data-plan-pane]");if(pane)showPlanWizardStep(form,pane.dataset.planPane);invalid.reportValidity();invalid.focus();return}}
- if(form.dataset.form==="product"){const invalid=[...form.querySelectorAll("input,select,textarea")].find(control=>!control.disabled&&!control.checkValidity());if(invalid){const pane=invalid.closest("[data-product-pane]");if(pane)showProductWizardStep(form,pane.dataset.productPane);invalid.reportValidity();invalid.focus();return}}
+ if(form.dataset.form==="product"){
+  form.querySelectorAll("[data-screenshot-alt]").forEach(syncScreenshotCaption);
+  const invalid=[...form.querySelectorAll("input,select,textarea")].find(control=>!control.disabled&&!control.checkValidity());if(invalid){const pane=invalid.closest("[data-product-pane]");if(pane)showProductWizardStep(form,pane.dataset.productPane);invalid.reportValidity();invalid.focus();return}}
  const values=Object.fromEntries(new FormData(form));const button=form.querySelector('button:not([type="button"])');const errorEl=form.querySelector(".form-error");errorEl.textContent="";button.disabled=true;
  if(form.dataset.form==="plan"){form.dataset.saving="true";updatePlanPolicyForm(form)}
  try{
@@ -685,9 +809,24 @@ document.addEventListener("submit",async event=>{
    case "payment-settings":await api("/admin/connections/payments","POST",values);toast("支付供应商已启用，同环境其他供应商已停用");await admin("settings");break;
 	case "translation-settings":await api("/admin/translations","POST",values);toast("DeepL 已连接，管理员填写的内容已加入翻译队列");await admin("settings");break;
    case "license-settings":{const result=await api("/admin/connections/licentivo","POST",values);state.licenseCatalogSyncedAt=Date.now();state.licenseCatalogSyncError="";toast(result.sales_contract_ready?"Licentivo 已连接，可以在销售套餐中选择策略":"Licentivo 已连接；请确认管理 API Key 具有读写权限");await admin("settings");break;}
-   case "checkout":{const order=await api("/orders","POST",{...values,purchase_periods:Number(values.purchase_periods||1)});history.replaceState(null,"",location.pathname+location.search+"#/order/"+order.id);if(order.checkout_url){location.assign(order.checkout_url)}else{await orderPage(order.id)};break;}
+   case "checkout":{
+    // Keep the visible price and account consistent with the submitted order until it settles.
+    form.inert=true;
+    try{await submitCheckout(form,values)}finally{form.inert=false}
+    break;
+   }
    case "brand":await api("/admin/brand","PATCH",values);toast("品牌已保存");await render();break;
-    case "product":await saveProductForm(form,values);toast("产品与平台安装包已保存");await admin("product");break;
+   case "product":{
+    form.dataset.saving="true";
+    form.inert=true;
+    try{await saveProductForm(form,values)}
+    finally{form.inert=false;delete form.dataset.saving}
+    if(!form.isConnected)break;
+    editedForms.delete(form);formBaselines.set(form,formFingerprint(form));
+    releaseProductEditor();
+    toast("产品与平台安装包已保存");
+    await admin("product");break;
+   }
    case "plan":await savePlanForm(form,values);break;
   }
  }catch(error){errorEl.textContent=error.message;errorEl.focus()}finally{if(form.dataset.form==="plan"){delete form.dataset.saving;if(form.isConnected)updatePlanPolicyForm(form)}else button.disabled=false}
@@ -702,8 +841,28 @@ document.addEventListener("click",async event=>{
   case "refresh-plan-license-catalog":await refreshPlanLicenseCatalog(target.closest("form"));break;
   case "new-product":productEditor();break;
   case "edit-product":productEditor(state.admin.products.find(p=>p.id===target.dataset.id));break;
-  case "close-product":{const dialog=document.getElementById("product-editor");dialog?.close();dialog?.replaceChildren();break;}
-   case "insert-document-image":target.closest(".document-editor")?.querySelector("[data-document-image-input]")?.click();break;
+  case "close-product":closeProductEditor();break;
+  case "insert-document-image":target.closest(".document-editor")?.querySelector("[data-document-image-input]")?.click();break;
+  case "add-product-screenshot":target.closest(".screenshot-manager")?.querySelector("[data-product-screenshot-input]")?.click();break;
+  case "remove-product-screenshot":{
+   const form=target.closest("form"),shots=form?._screenshots;
+   const index=shots?.findIndex(item=>item.id===target.dataset.id);
+   if(index>=0){
+    releasePreview(shots[index]);shots.splice(index,1);
+    editedForms.add(form);refreshDirtyState();renderScreenshotEditorList(form);
+   }
+   break;
+  }
+  case "select-screenshot":{if(state.currentProductSite?.product){state.screenshotIndex=Number(target.dataset.index)||0;const shots=validProductScreenshots(state.currentProductSite.product),shot=shots[state.screenshotIndex];const stage=main.querySelector("[data-showcase-stage-img]"),caption=main.querySelector("[data-showcase-caption]");if(shot&&stage){stage.src=shot.url;stage.alt=shot.alt||state.currentProductSite.product.name}if(shot&&caption)caption.textContent=shot.alt||state.currentProductSite.product.name;main.querySelectorAll(".showcase-thumb").forEach((btn,idx)=>{const active=idx===state.screenshotIndex;btn.classList.toggle("active",active);btn.setAttribute("aria-selected",String(active))})}break;}
+  case "select-billing-period":{state.selectedPeriods=Number(target.dataset.periods)||0;if(state.currentProductSite)main.innerHTML=renderProductLanding(state.currentProductSite,state,storefrontHelpers());break;}
+  case "checkout-auth-mode":{
+   if(target.getAttribute("aria-selected")!=="true"){
+    const form=target.closest('form[data-form="checkout"]');
+    updateCheckoutAccount(form,target.dataset.mode);
+    form.querySelector('[aria-selected="true"]')?.focus();
+   }
+   break;
+  }
    case "product-step":showProductWizardStep(target.closest("form"),target.dataset.step);break;
   case "set-default-product":await api("/admin/products/"+encodeURIComponent(target.dataset.id)+"/default","POST",{});toast("首页默认产品已更新");await admin("product");break;
   case "new-plan":planEditor();break;
@@ -728,12 +887,17 @@ document.addEventListener("click",async event=>{
 
 	case "sync-translations":await api("/admin/translations/sync","POST",{});toast("管理员填写的内容已加入翻译队列");await admin("translations");break;
 	case "refresh-translations":await admin("translations");break;
-  case "begin-checkout":navigate("checkout/"+encodeURIComponent(target.dataset.product)+"/"+target.dataset.version);break;
+  case "begin-checkout":navigate(checkoutPath(target.dataset.product,target.dataset.version,target.dataset.periods));break;
   case "reconcile-order":await api("/orders/"+target.dataset.id+"/reconcile","POST",{});await orderPage(target.dataset.id);break;
   case "purchase-unavailable":toast(t("toast.preview_only","当前为测试预览，购买功能尚未开放"));break;
  }}catch(error){toast(error.message)}finally{target.disabled=false}
 });
-window.addEventListener("hashchange",render);
+window.addEventListener("hashchange",event=>{
+ if(productEditorForm?.isConnected&&!confirmDiscardChanges()){
+  history.replaceState(history.state,"",event.oldURL);return;
+ }
+ render();
+});
 render();
 
 function translationSettingsSection(v){
@@ -748,18 +912,118 @@ async function translationsView(content){
   const status=v.configured?`<div class="notice"><strong>DeepL 已连接</strong><br>管理员内容 ${v.completed}/${v.total} 项已完成，${v.pending} 项等待处理${v.needs_attention?`，${v.needs_attention} 项需要重试`:""}。${v.character_limit?`本期已用 ${v.character_count.toLocaleString()} / ${v.character_limit.toLocaleString()} 字符（${used}%）。`:""}</div>`:`<div class="notice warning"><strong>尚未连接 DeepL</strong><br>固定界面仍会立即切换语言；管理员填写的品牌、产品和套餐内容暂时显示原文。请到<a href="#/admin/settings/translation">系统设置 → DeepL 内容翻译设置</a>完成连接。</div>`;
   content.innerHTML=`<h1>语言与翻译</h1><p class="hint">固定界面语言随程序发布；这里仅查看管理员内容的自动翻译状态。DeepL 版本、原文语言和 API Key 在“系统设置”中维护。</p>${status}<section class="card section"><h2>DeepL 翻译范围</h2><ul class="plan-features"><li>品牌名称、标语和品牌介绍</li><li>每个软件的名称、介绍、功能和各平台系统要求</li><li>管理员填写的产品开票说明</li><li>套餐名称、套餐简介和包含内容</li></ul><p>导航、按钮、页面标题、状态、Logo、主题颜色、价格、币种、版本号、文件大小、校验值、下载地址、邮箱和 Licentivo 授权策略不会提交给 DeepL。客户可在网页顶部即时切换固定界面语言；管理员内容缺少译文时会显示原文并等待后台重试。</p><div class="actions"><button class="secondary" data-action="sync-translations" ${v.configured?"":"disabled"}>重新生成管理员内容译文</button><button class="secondary" data-action="refresh-translations">刷新处理状态</button><a href="#/admin/settings/translation">打开 DeepL 设置</a></div></section><section class="card"><h2>内置的 10 种界面语言</h2><p>${v.supported_locales.map(item=>`${esc(item.name)}（${esc(item.code)}）`).join("、")}</p><details><summary>费用和故障处理</summary><p class="hint">DeepL 只按管理员填写内容的翻译字符计量。重复保存相同原文不会重新消耗额度；原文变化时只更新相应内容。额度不足、Key 失效或网络故障时，原文照常保存，任务会自动重试；修复配置后可重新生成译文。</p></details></section>`;
 }
-async function checkoutPage(productSlug,versionID){
+// Scope a retry to this tab, customer, offer and payment environment. Only
+// the attempted terms and operation ID are retained, never login details.
+function checkoutAttempt(form,payload){
+ const storageKey=`launch.checkout.${state.user.id}.${payload.environment}.${payload.product_id}.${payload.plan_version_id}`;
+ let previous=form._checkoutAttempt;
+ if(!previous&&state.user.id){
+  try{previous=JSON.parse(sessionStorage.getItem(storageKey))}catch{}
+ }
+ function remember(value){
+  form._checkoutAttempt=value;
+  if(!state.user.id)return;
+  try{
+   if(value)sessionStorage.setItem(storageKey,JSON.stringify(value));
+   else sessionStorage.removeItem(storageKey);
+  }catch{}
+ }
+ return {previous,remember};
+}
+async function recoverCheckout(form,payload,previous){
+ const query=new URLSearchParams({environment:payload.environment,idempotency_key:previous.key,limit:1});
+ const page=await api("/me/orders/search?"+query);
+ if(!form.isConnected)return true;
+ if(!Array.isArray(page?.items))throw await requestFailure({code:"SERVICE_UNAVAILABLE",status:503});
+ const order=page.items[0];
+ if(!order)return false;
+ if(!order.id||order.product_id!==payload.product_id||order.plan_version_id!==payload.plan_version_id||order.environment!==payload.environment){
+  throw await requestFailure({code:"SERVICE_UNAVAILABLE",status:503});
+ }
+ if(["closed","refunded","reversed"].includes(order.status))return false;
+ // Never forward a changed selection to the old checkout URL. The buyer
+ // can inspect the previously accepted order and reconcile it explicitly.
+ const box=document.createElement("div");
+ box.className="notice checkout-recovery";box.setAttribute("role","alert");
+ const message=order.status==="pending"
+  ?(await requestFailure({code:"PENDING_ORDER",status:409})).message
+  :t("order.unpaid_body","若已经付款，请查询原订单结果，避免重复下单。");
+ const link=document.createElement("a");
+ link.href="#/order/"+encodeURIComponent(order.id);
+ const duration=form.querySelector(".checkout-periods")?periodLabel(order.purchase_periods):t("common.permanent","永久使用");
+ link.textContent=[t("order.check","查询付款结果"),order.plan_name,duration,money(order)].join(" · ");
+ box.append(message,document.createElement("br"),link);
+ form.querySelector(".form-error").before(box);
+ // Following the recovered order is the expected continuation of checkout.
+ markFormSaved(form,{});
+ return true;
+}
+async function submitCheckout(form,values){
+ if(!state.user){
+  const requiresVerification=state.checkoutSite?.email_verification_required??state.site.email_verification_required;
+  const mode=values.checkout_auth_mode==="login"?"login":"register";
+  const authEmail=String(values.auth_email||"").trim(),authPassword=values.auth_password||"";
+  if(mode==="register"){
+   await api("/auth/register","POST",{email:authEmail,password:authPassword});
+   if(requiresVerification){
+    updateCheckoutAccount(form,"login",authEmail);
+    toast(t("toast.registration_sent","如信息有效，验证邮件会发送至该地址"));
+    return;
+   }
+  }
+  await api("/auth/login","POST",{email:authEmail,password:authPassword,kind:"website"});
+  await refresh();nav();
+  if(!form.isConnected)return;
+  if(!state.user){
+   updateCheckoutAccount(form,"login");
+   throw await requestFailure({code:"AUTH_REQUIRED",status:401});
+  }
+  if(state.user.password_change_required){initialPasswordChange();return}
+  if(!state.user.verified&&requiresVerification){
+   await checkoutPage(values.product_slug||"",values.plan_version_id,values.purchase_periods);return;
+  }
+  updateCheckoutAccount(form);
+ }
+ const orderPayload={
+  product_id:values.product_id,plan_version_id:values.plan_version_id,environment:values.environment,
+  idempotency_key:values.idempotency_key,purchase_periods:Number(values.purchase_periods||1),provider:values.provider
+ };
+ if(values.action)orderPayload.action=values.action;
+ if(values.quote_token)orderPayload.quote_token=values.quote_token;
+ form.querySelector(".checkout-recovery")?.remove();
+ const retry=values.action?null:checkoutAttempt(form,orderPayload);
+ const previous=retry?.previous;
+ if(previous?.key){
+  if(previous.periods===orderPayload.purchase_periods&&previous.provider===orderPayload.provider){
+   orderPayload.idempotency_key=previous.key;
+  }else{
+   if(await recoverCheckout(form,orderPayload,previous))return;
+   orderPayload.idempotency_key=operationID();
+  }
+ }
+ retry?.remember({key:orderPayload.idempotency_key,periods:orderPayload.purchase_periods,provider:orderPayload.provider});
+ const order=await api("/orders","POST",orderPayload);
+ if(!order?.id)throw await requestFailure({code:"SERVICE_UNAVAILABLE",status:503});
+ retry?.remember(null);
+ if(!form.isConnected)return;
+ history.replaceState(null,"",location.pathname+location.search+"#/order/"+order.id);
+ if(order.checkout_url){location.assign(order.checkout_url)}else{await orderPage(order.id)}
+}
+function updateCheckoutAccount(form,authMode,pendingVerifyEmail=""){
+ const account=form.querySelector(".checkout-auth-box");
+ if(!account)return;
+ // Keep the email in this form only. Recreate the password field on mode changes.
+ const authEmail=pendingVerifyEmail||form.elements.auth_email.value;
+ const {accountBlock,submitLabel}=renderCheckoutAccount({site:state.checkoutSite,user:state.user,authMode,authEmail,pendingVerifyEmail},t);
+ account.outerHTML=accountBlock;
+ form.querySelector(".checkout-submit-button").textContent=submitLabel;
+ form.querySelector(".form-error").textContent="";
+}
+async function checkoutPage(productSlug,versionID,preferredPeriods){
  if(!versionID){versionID=productSlug;productSlug=""}
  const checkoutSite=productSlug?await siteFor(productSlug):state.site;
- if(!state.user){state.returnTo="checkout/"+(productSlug?encodeURIComponent(productSlug)+"/":"")+versionID;authPage("login");return}
- if(!state.user.verified&&state.site.email_verification_required){main.innerHTML=empty(t("checkout.verify","先验证邮箱"),t("checkout.verify_body","验证邮箱后即可购买产品。"))+'<div class="actions"><a class="button" href="#/account">'+esc(t("common.account_center","进入账号中心"))+'</a></div>';return}
- const plan=checkoutSite.plans.find(p=>p.version_id===versionID);
- if(!plan||plan.preview_only){main.innerHTML=empty(t("checkout.unavailable","该套餐暂未开放购买"),t("checkout.unavailable_body","请返回产品页查看当前可用套餐。"));return}
- const options=enabledPurchaseOptions(plan),selected=options[0];
- if(plan.purchase_type!=="perpetual"&&!selected){main.innerHTML=empty(t("checkout.unavailable","该套餐暂未开放购买"),t("checkout.unavailable_body","请返回产品页查看当前可用套餐。"));return}
- const key=operationID();
- const periodPicker=plan.purchase_type==="perpetual"?'<input type="hidden" name="purchase_periods" value="1">':`<fieldset class="checkout-periods"><legend>${esc(t("checkout.choose_period","选择购买期限"))}</legend><div class="checkout-period-grid">${options.map((option,index)=>`<label class="checkout-period-option"><input type="radio" name="purchase_periods" value="${option.periods}" data-amount="${option.amount_minor}" ${index===0?"checked":""}><span><strong>${esc(periodLabel(option.periods))}</strong><small>${esc(moneyMinor(plan.currency,option.amount_minor))}</small></span></label>`).join("")}</div></fieldset>`;
- main.innerHTML=`<section class="panel wide checkout-panel"><p class="eyebrow">${esc(t("section.checkout","结账"))}</p><h1>${esc(t("checkout.title","确认购买"))}</h1><h2>${esc(plan.name)}</h2><p class="price" data-checkout-price>${esc(plan.purchase_type==="perpetual"?money(plan):moneyMinor(plan.currency,selected.amount_minor))}</p><p class="hint" data-checkout-duration>${esc(plan.purchase_type==="perpetual"?t("common.permanent","永久使用"):periodLabel(selected.periods))}</p><p>${esc(plan.summary||t("plans.summary_fallback","购买后立即获得对应期限的软件使用权。"))}</p><ul class="plan-features">${publicPlanBenefits(plan).map(item=>`<li>${esc(item)}</li>`).join("")}</ul><p>${plan.snapshot.max_devices} ${esc(plan.snapshot.license_model==="floating"?t("common.seat","个同时使用席位"):t("common.device","台设备"))}</p><div class="notice">${esc(plan.purchase_type==="fixed_term"?t("checkout.fixed_notice","从成功收款时起算，不会自动扣款。"):t("checkout.perpetual_notice","永久使用权益，维护与版本范围以套餐约定为准。"))}${checkoutSite.environment==="sandbox"?" "+esc(t("checkout.test_notice","当前为测试收款，不会真实扣款。")):""}</div><form data-form="checkout" data-currency="${esc(plan.currency)}"><input type="hidden" name="product_id" value="${esc(checkoutSite.product.id)}"><input type="hidden" name="plan_version_id" value="${esc(plan.version_id)}"><input type="hidden" name="environment" value="${esc(checkoutSite.environment)}"><input type="hidden" name="idempotency_key" value="${key}">${periodPicker}<label>${esc(t("checkout.provider","支付渠道"))}<select name="provider" required>${(checkoutSite.payment_providers||[]).map(p=>`<option value="${esc(p)}">${esc(paymentNames[p]||p)}</option>`).join("")}</select></label>${policyNotice(checkoutSite,checkoutSite.product,t("checkout.policy_note","继续支付即表示你已阅读"))}${formError}<button>${esc(t("checkout.pay","前往支付"))}</button></form></section>`;
+ state.checkoutSite=checkoutSite;
+ main.innerHTML=renderCheckoutPage({site:checkoutSite,user:state.user,versionID,preferredPeriods},storefrontHelpers());
 }
 async function orderPage(id){
  clearInterval(state.poll);
@@ -832,7 +1096,7 @@ function staffSettingsSection(staff){
  return `<details class="settings-group card section" open><summary><span>网站人员管理</span><span class="pill">${staff.length} 人</span></summary><div class="settings-group-body"><p>网站人员与软件客户分开管理。管理员拥有全部后台权限；运营负责产品、套餐和订单；客服处理客户相关工作。</p>${staff.length?table(["人员邮箱","角色权限","状态","添加时间","操作"],rows):empty("还没有网站人员","")}<h3>添加网站人员</h3><p class="hint">创建后即可使用下面的邮箱和初始密码登录管理后台。邮箱由管理员确认，无需再注册客户账号。</p><form data-form="staff-create" autocomplete="off"><div class="form-row">${field("人员邮箱","email","","email","required maxlength=254 autocomplete=off")}${field("初始密码","password","","password","required minlength=12 maxlength=128 autocomplete=new-password")}</div><label>角色<select name="role">${roleOptions("support")}</select></label>${formError}<button>添加网站人员</button></form><dialog id="staff-status-dialog" class="action-dialog"><form data-form="staff-status"><input type="hidden" name="staff_id"><input type="hidden" name="status"><div class="section-head"><h2 data-staff-status-title>人员操作</h2><button type="button" class="text-link" data-action="close-staff-status">关闭</button></div><p class="hint" data-staff-status-message></p>${field("操作原因","reason","","text","required minlength=2 maxlength=500 autofocus")}${formError}<div class="actions"><button data-staff-status-submit>确认</button><button type="button" class="secondary" data-action="close-staff-status">取消</button></div></form></dialog></div></details>`;
 }
 async function settingsForms(content,dashboard){
- if(routeParts()[2]==="seo"&&state.user.role==="admin"){content.insertAdjacentHTML("beforeend",settingsWorkspace({seo:"<div data-seo-settings></div>"},"seo"));await mountSEOSettings(content.querySelector("[data-seo-settings]"),{api,locale:state.locale,confirmDiscardChanges,onSaved:markFormSaved,toast});return}
+ if(routeParts()[2]==="seo"&&state.user.role==="admin"){const {mountSEOSettings}=await import('/assets/seo-settings.js');content.insertAdjacentHTML("beforeend",settingsWorkspace({seo:"<div data-seo-settings></div>"},"seo"));await mountSEOSettings(content.querySelector("[data-seo-settings]"),{api,locale:state.locale,productID:undefined,confirmDiscardChanges,onSaved:markFormSaved,toast});return}
  if(state.user.role!=="admin"){content.insertAdjacentHTML("beforeend",`<div class="notice warning">只有管理员可以修改系统连接、密钥和网站人员。</div>`);return}const [recovery,mail,connections,staff,translation,tlsSettings,transport]=await Promise.all([api("/admin/recovery"),api("/admin/mail/settings"),api("/admin/connections"),api("/admin/staff"),api("/admin/translations"),api("/admin/tls/settings"),api("/admin/transport/settings")]);
 
 
@@ -855,16 +1119,31 @@ async function settingsForms(content,dashboard){
  content.insertAdjacentHTML("beforeend",settingsWorkspace(panels,routeParts()[2]||"payments"));
  for(const detail of content.querySelectorAll(".settings-content > details.settings-group")){detail.open=true;const summary=detail.querySelector(":scope > summary");const body=detail.querySelector(":scope > .settings-group-body");if(summary&&body){const title=document.createElement("h2");title.textContent=summary.querySelector("span")?.textContent||summary.textContent;body.prepend(title)}}
  initializeMailForm(content);
- await mountMailQuotaSettings(content.querySelector('[data-mail-quota-settings]'),{api,toast,onSaved:markFormSaved});
- await mountExpiryReminderSettings(content.querySelector('[data-expiry-reminder-settings]'),{api,locale:state.locale,toast,onSaved:markFormSaved});
- await mountStorePolicies(content.querySelector("[data-store-policies-panel]"),{api,confirmDiscardChanges,onSaved:markFormSaved,onPublished:async()=>{state.site=await siteFor();updateDocumentNavigation()}});
-	await mountExternalLicensing(content.querySelector('[data-external-licensing-panel]'),{api,connections,confirmDiscardChanges});
+ const mailQuotaRoot=content.querySelector('[data-mail-quota-settings]'),expiryReminderRoot=content.querySelector('[data-expiry-reminder-settings]');
+ if(mailQuotaRoot||expiryReminderRoot){
+  const {mountMailQuotaSettings,mountExpiryReminderSettings}=await import("/assets/mail-notifications.js");
+  if(mailQuotaRoot)await mountMailQuotaSettings(mailQuotaRoot,{api,toast,onSaved:markFormSaved});
+  if(expiryReminderRoot)await mountExpiryReminderSettings(expiryReminderRoot,{api,locale:state.locale,toast,onSaved:markFormSaved});
+ }
+ const policiesRoot=content.querySelector("[data-store-policies-panel]");
+ if(policiesRoot){
+  const {mountStorePolicies}=await import("/assets/store-policies.js");
+  await mountStorePolicies(policiesRoot,{api,confirmDiscardChanges,onSaved:markFormSaved,onPublished:async()=>{state.site=await siteFor();updateDocumentNavigation()}});
+ }
+ await mountExternalLicensing(content.querySelector('[data-external-licensing-panel]'),{api,connections,confirmDiscardChanges});
 }
 
 function installWorkspaceInteractions(){
  captureFormBaselines();
- new MutationObserver(()=>{updatePublicLinks(document,state.locale);translateAdmin(document,state.locale);captureFormBaselines();refreshDirtyState()}).observe(main,{childList:true,subtree:true});
- const trackEdit=event=>{const form=event.target.closest('form[data-form]');if(form){editedForms.add(form);refreshDirtyState()}};
+ new MutationObserver(()=>{
+  if(productEditorForm&&!productEditorForm.isConnected)releaseProductEditor();
+  updatePublicLinks(document,state.locale);adminTranslator?.(document,state.locale);captureFormBaselines();refreshDirtyState()}).observe(main,{childList:true,subtree:true});
+ const trackEdit=event=>{
+  const form=event.target.closest('form[data-form]');
+  if(!form)return;
+  if(event.target.matches("[data-screenshot-alt]"))syncScreenshotCaption(event.target);
+  editedForms.add(form);refreshDirtyState();
+ };
  document.addEventListener('input',trackEdit);
  document.addEventListener('change',trackEdit);
  window.addEventListener('beforeunload',event=>{if(refreshDirtyState()){event.preventDefault();event.returnValue=''}});

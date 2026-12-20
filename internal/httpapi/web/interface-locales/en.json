@@ -998,5 +998,14 @@
   "复制连接配置": "Copy connection configuration",
   "配置到客户端": "Set up the client",
   "选择 Streamable HTTP，填写以下地址与请求头。具体配置位置取决于客户端。": "Choose Streamable HTTP and enter the address and headers below in your client settings.",
-  "查看此连接的对话记录": "View this connection’s chat"
+  "查看此连接的对话记录": "View this connection’s chat",
+  "推荐套餐": "Recommended",
+  "最长可购 {term}": "Up to {term} per purchase",
+  "省 {percent}%": "Save {percent}%",
+  "新客户创建账号": "New customer",
+  "已有账号登录": "Existing account",
+  "创建账号并前往支付": "Create account & continue to payment",
+  "登录并前往支付": "Log in & continue to payment",
+  "政策尚未发布": "This policy has not been published yet",
+  "管理员发布后会显示在这里。": "It will appear here once the merchant publishes it."
 }

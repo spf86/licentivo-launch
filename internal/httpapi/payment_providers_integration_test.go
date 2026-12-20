@@ -394,6 +394,33 @@ func TestNewPaymentProvidersAndRegistrationWithoutMail(t *testing.T) {
 			inactive.Provider = settings[1-selectedIndex].Provider
 			a.expect(a.request("POST", "/api/v1/orders", inactive, customer), 409)
 			order := data[app.CheckoutView](t, a.request("POST", "/api/v1/orders", input, customer))
+			// A lost checkout response can be looked up without creating a second
+			// payment. The key only resolves for its owner and environment.
+			const lookup = "/api/v1/me/orders/search?limit=1&idempotency_key="
+			checkAttempt := func(actor *browser, environment, key string, count int64) {
+				t.Helper()
+				reply := a.request("GET", lookup+key+"&environment="+environment, nil, actor)
+				a.expect(reply, 200)
+				page := data[app.CustomerOrderPage](t, reply)
+				if page.Total != count || int64(len(page.Items)) != count || (count > 0 && page.Items[0].ID != order.ID) {
+					t.Fatal("checkout attempt lookup returned unrelated orders")
+				}
+			}
+			checkAttempt(customer, "sandbox", input.IdempotencyKey, 1)
+			checkAttempt(customer, "sandbox", input.IdempotencyKey+"-other", 0)
+			checkAttempt(customer, "live", input.IdempotencyKey, 0)
+			checkAttempt(admin, "sandbox", input.IdempotencyKey, 0)
+			a.expect(a.request("GET", lookup+input.IdempotencyKey, nil, customer), 400)
+			a.expect(a.request("GET", lookup+"short&environment=sandbox", nil, customer), 400)
+			changed := input
+			changed.PurchasePeriods = 3
+			for _, different := range []app.CheckoutInput{changed, inactive} {
+				conflict := a.request("POST", "/api/v1/orders", different, customer)
+				a.expect(conflict, 409)
+				if !strings.Contains(conflict.Body.String(), "IDEMPOTENCY_CONFLICT") {
+					t.Fatal("different terms or provider must not recover the old payment")
+				}
+			}
 			// Existing checkout recovery, webhooks and refunds must keep using
 			// the original account after another provider becomes active.
 			a.expect(a.request("POST", "/api/v1/admin/connections/payments", settings[1-selectedIndex], admin), 200)

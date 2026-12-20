@@ -43,6 +43,9 @@ func literalSearch(value string) string {
 // Customer order queries always scope the complete history to the authenticated
 // user, including the count. A UUID or search term cannot widen that scope.
 func (s *Service) SearchOrders(ctx context.Context, p Principal, in AdminOrderQuery) (CustomerOrderPage, error) {
+	if in.IdempotencyKey != "" && (in.Environment == "" || len(in.IdempotencyKey) < 16 || len(in.IdempotencyKey) > 80) {
+		return CustomerOrderPage{}, ErrInvalid
+	}
 	return s.searchCustomerOrders(ctx, p.User.ID, in)
 }
 func (s *Service) searchCustomerOrders(ctx context.Context, ownerID string, in AdminOrderQuery) (CustomerOrderPage, error) {
@@ -67,6 +70,9 @@ func (s *Service) searchCustomerOrders(ctx context.Context, ownerID string, in A
 			Joins("JOIN products AS p ON p.id=o.product_id").
 			Joins("JOIN plan_versions AS pv ON pv.id=o.plan_version_id").
 			Joins("JOIN plans AS pl ON pl.id=pv.plan_id").Where("o.user_id=?", ownerID)
+		if in.IdempotencyKey != "" {
+			q = q.Where("o.idempotency_key = ?", in.IdempotencyKey)
+		}
 		if in.Query != "" {
 			pattern := "%" + literalSearch(in.Query) + "%"
 			q = q.Where("(LOWER(CONVERT(o.id USING utf8mb4)) LIKE ? ESCAPE '!' OR LOWER(p.name) LIKE ? ESCAPE '!' OR LOWER(pl.name) LIKE ? ESCAPE '!' OR LOWER(JSON_UNQUOTE(JSON_EXTRACT(o.price_snapshot, '$.plan_name'))) LIKE ? ESCAPE '!')", pattern, pattern, pattern, pattern)

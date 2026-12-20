@@ -116,6 +116,8 @@ type TranslationPayload struct {
 }
 
 var siteUIStrings = map[string]string{
+	"policy.unpublished":               "政策尚未发布",
+	"policy.unpublished_body":          "管理员发布后会显示在这里。",
 	"devices.connection_id":            "授权连接编号",
 	"list.search":                      "搜索",
 	"list.reset":                       "重置",
@@ -437,6 +439,14 @@ var siteUIStrings = map[string]string{
 	"error.service_preparing":          "服务正在准备",
 	"translation.preparing":            "此页面部分内容暂无所选语言的译文，当前显示原文。",
 	"footer.local":                     "客户资料由商家保存",
+	"plans.recommended":                "推荐套餐",
+	"plans.save_percent":               "省 {percent}%",
+	"plans.max_term":                   "最长可购 {term}",
+	"plans.one_month":                  "1 个月",
+	"checkout.new_customer":            "新客户创建账号",
+	"checkout.existing_customer":       "已有账号登录",
+	"checkout.create_and_pay":          "创建账号并前往支付",
+	"checkout.login_and_pay":           "登录并前往支付",
 }
 
 func brandTranslationPayload(brand Brand) TranslationPayload {

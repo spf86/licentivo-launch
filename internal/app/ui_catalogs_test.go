@@ -1,6 +1,9 @@
 package app
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestBuiltInUICatalogsCoverSupportedLocales(t *testing.T) {
 	expectedProducts := map[string]string{
@@ -24,6 +27,9 @@ func TestBuiltInUICatalogsCoverSupportedLocales(t *testing.T) {
 			if ui[key] == "" {
 				t.Fatalf("%s UI catalog is missing %q", locale.Code, key)
 			}
+		}
+		if strings.Count(ui["plans.max_term"], "{term}") != 1 || ui["plans.one_month"] == "" {
+			t.Fatalf("%s cannot display the maximum purchase term", locale.Code)
 		}
 		if ui["nav.products"] != expectedProducts[locale.Code] {
 			t.Fatalf("%s nav.products = %q", locale.Code, ui["nav.products"])

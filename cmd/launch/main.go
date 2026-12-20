@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -24,7 +25,7 @@ import (
 	"licentivo-launch/internal/storage"
 )
 
-var version = "0.3.12-beta"
+var version = "0.3.13-beta"
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
@@ -93,7 +94,7 @@ func run(logger *slog.Logger) error {
 	}
 	var db *gorm.DB
 	if cfg.DatabaseDSN != "" {
-		db, err = storage.Open(cfg.DatabaseDSN)
+		db, err = storage.OpenWithPool(cfg.DatabaseDSN, cfg.DatabaseMaxOpenConns)
 		if err != nil {
 			return err
 		}
@@ -144,14 +145,14 @@ func run(logger *slog.Logger) error {
 			if password == "" {
 				password = app.DefaultAdminPassword
 			}
-			fmt.Fprintf(os.Stdout, "Initial administrator account created.\nEmail: %s\nPassword: %s\nSign in at %s/#/login and change this password to unlock administration.\n", address, password, cfg.PublicURL)
+			fmt.Fprintf(os.Stdout, "Initial administrator account created.\nEmail: %s\nPassword: %s\nSign in at %s/#/login. You must change this password immediately after the first sign-in; administration stays locked until you do.\n", address, password, cfg.PublicURL)
 		}
 	}
 	publicURLProvider := func() string { return cfg.PublicURL }
 	if service != nil {
 		publicURLProvider = service.PublicURL
 	}
-	applicationHandler := httpapi.Handler(httpapi.Options{Version: version, Logger: logger, App: service, PublicURL: cfg.PublicURL, PublicURLProvider: publicURLProvider, Ready: func(ctx context.Context) error { return storage.Ready(ctx, db) }})
+	applicationHandler := httpapi.Handler(httpapi.Options{Version: version, Logger: logger, App: service, PublicURL: cfg.PublicURL, PublicURLProvider: publicURLProvider, TrustedProxies: cfg.TrustedProxies, Ready: func(ctx context.Context) error { return storage.Ready(ctx, db) }})
 	redirect := func(w http.ResponseWriter, r *http.Request, destination string) {
 		// Keep the redirect reversible because an administrator can change the
 		// selected protocol from System Settings while diagnosing a deployment.
@@ -184,10 +185,28 @@ func run(logger *slog.Logger) error {
 	servers := []*http.Server{httpServer}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	var workers sync.WaitGroup
 	if service != nil {
-		go service.RunCommerce(ctx)
-		go service.RunMail(ctx)
-		go service.RunAI(ctx)
+		for _, worker := range []func(context.Context){service.RunCommerce, service.RunMail, service.RunAI} {
+			workers.Add(1)
+			go func(fn func(context.Context)) {
+				defer workers.Done()
+				fn(ctx)
+			}(worker)
+		}
+	}
+	waitWorkers := func(limit time.Duration) {
+		done := make(chan struct{})
+		go func() {
+			workers.Wait()
+			close(done)
+		}()
+		timer := time.NewTimer(limit)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+		}
 	}
 	type listenerResult struct {
 		name string
@@ -214,9 +233,11 @@ func run(logger *slog.Logger) error {
 	}
 	select {
 	case result := <-errorsCh:
+		stop()
 		for _, running := range servers {
 			_ = running.Close()
 		}
+		waitWorkers(5 * time.Second)
 		if !errors.Is(result.err, http.ErrServerClosed) {
 			return fmt.Errorf("%s listener failed; check bind address and port", result.name)
 		}
@@ -229,9 +250,17 @@ func run(logger *slog.Logger) error {
 				for _, remaining := range servers {
 					_ = remaining.Close()
 				}
+				waitWorkers(3 * time.Second)
 				return errors.New("server shutdown timed out")
 			}
 		}
+		remaining := time.Until(time.Now().Add(5 * time.Second))
+		if deadline, ok := shutdownCtx.Deadline(); ok {
+			if left := time.Until(deadline); left > 0 {
+				remaining = left
+			}
+		}
+		waitWorkers(remaining)
 		return nil
 	}
 }
