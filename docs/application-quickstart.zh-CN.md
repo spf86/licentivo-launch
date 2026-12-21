@@ -1,6 +1,6 @@
 # 程序接入快速开始
 
-> 当前源码采用账号身份交换：Launch 服务端 `0.3.13-beta` → Launch SDK `0.1.10` → 内置官方 SDK `0.11.9`。接入前先核对[版本兼容性与升级要求](sdk-compatibility.md)；职责和迁移约束见[购买期限与账号 SDK 边界](account-purchase-boundary.md)。
+> 当前源码采用账号身份交换：Launch 服务端 `0.3.14-beta` → Launch SDK `0.1.10` → 内置官方 SDK `0.11.9`。接入前先核对[版本兼容性与升级要求](sdk-compatibility.md)；职责和迁移约束见[购买期限与账号 SDK 边界](account-purchase-boundary.md)。
 
 **一天完成接入，让客户购买后直接用商店账号登录软件。** 已有应用、服务器/MySQL、HTTPS 域名和 Licentivo/支付沙箱账号就绪后，按[一天接入计划](one-day-integration.md)完成部署、套餐与支付配置、应用集成和购买到使用的验证。该计划面向使用现成 Licentivo 接入包的标准工程；支付渠道审核和正式上线验收按各自进度完成。
 
