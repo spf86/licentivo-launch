@@ -19,7 +19,10 @@ import (
 	"time"
 )
 
-type Provider struct{ Protocol, Capability, BaseURL, Model, Key string }
+type Provider struct {
+	Protocol, Capability, BaseURL, Model, Key string
+	MaxOutputTokens                           int
+}
 type Tool struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
@@ -46,8 +49,9 @@ type Image struct {
 	Data []byte
 }
 type Model struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	ContextWindow int    `json:"context_window,omitempty"`
 }
 
 func (c *Client) Models(ctx context.Context, p Provider) ([]Model, error) {
@@ -63,9 +67,12 @@ func (c *Client) Models(ctx context.Context, p Provider) ([]Model, error) {
 	}
 	var out struct {
 		Data []struct {
-			ID          string `json:"id"`
-			Name        string `json:"name"`
-			DisplayName string `json:"display_name"`
+			ID          string          `json:"id"`
+			Name        string          `json:"name"`
+			DisplayName string          `json:"display_name"`
+			Length      json.RawMessage `json:"context_length"`
+			Window      json.RawMessage `json:"context_window"`
+			InputLimit  json.RawMessage `json:"max_input_tokens"`
 		} `json:"data"`
 	}
 	if json.Unmarshal(data, &out) != nil {
@@ -85,7 +92,16 @@ func (c *Client) Models(ctx context.Context, p Provider) ([]Model, error) {
 		if name == "" {
 			name = row.ID
 		}
-		models = append(models, Model{row.ID, name})
+		model := Model{ID: row.ID, Name: name}
+		// Optional catalog hints must not break discovery on other protocols.
+		for _, hint := range []json.RawMessage{row.Length, row.Window, row.InputLimit} {
+			var n int
+			if json.Unmarshal(hint, &n) == nil && n > 0 {
+				model.ContextWindow = n
+				break
+			}
+		}
+		models = append(models, model)
 		if len(models) >= 200 {
 			break
 		}
@@ -99,6 +115,37 @@ func (c *Client) Models(ctx context.Context, p Provider) ([]Model, error) {
 type Client struct{ HTTP *http.Client }
 
 var errTemporaryRead = errors.New("AI 服务暂时无法读取结果")
+
+// Only an explicit rejection of the input permits a smaller chat request.
+// Never expose the upstream response, which can echo credentials or prompts.
+var ErrContextLength = errors.New("输入超过模型上下文窗口，请缩短本次要求、减少附件或选择更大窗口的模型")
+
+func contextRejected(body io.Reader) bool {
+	var response struct {
+		Error struct {
+			Code    any    `json:"code"`
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.NewDecoder(io.LimitReader(body, 16<<10)).Decode(&response) != nil {
+		return false
+	}
+	code, _ := response.Error.Code.(string)
+	for _, key := range []string{code, response.Error.Type} {
+		switch strings.ToLower(key) {
+		case "context_length_exceeded", "context_window_exceeded", "prompt_too_long", "input_too_long":
+			return true
+		}
+	}
+	msg := strings.ToLower(response.Error.Message)
+	for _, marker := range []string{"maximum context length", "context length exceeded", "exceeds the context window", "prompt is too long", "input is too long", "input length exceeds", "超出上下文长度", "超过最大上下文长度"} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
 
 // Only a read can be retried without issuing another generation request.
 // A zero status means the connection or response body could not be read.
@@ -246,6 +293,10 @@ func (c *Client) request(ctx context.Context, p Provider, method, path string, b
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if (path == "/chat/completions" || path == "/messages") &&
+			(resp.StatusCode == 400 || resp.StatusCode == 413 || resp.StatusCode == 422) && contextRejected(resp.Body) {
+			return nil, ErrContextLength
+		}
 		return nil, providerReadError(method, resp.StatusCode, fmt.Sprintf("AI 服务返回 HTTP %d，请检查模型、密钥和额度", resp.StatusCode))
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
@@ -370,7 +421,11 @@ func (c *Client) claude(ctx context.Context, p Provider, messages []Message, too
 	for _, t := range tools {
 		tw = append(tw, map[string]any{"name": t.Name, "description": t.Description, "input_schema": t.Parameters})
 	}
-	body := map[string]any{"model": p.Model, "system": system, "messages": wire, "max_tokens": 8192}
+	maxTokens := p.MaxOutputTokens
+	if maxTokens <= 0 {
+		maxTokens = 8192
+	}
+	body := map[string]any{"model": p.Model, "system": system, "messages": wire, "max_tokens": maxTokens}
 	if len(tw) > 0 {
 		body["tools"] = tw
 	}

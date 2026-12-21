@@ -62,12 +62,13 @@ func (cp *aiCheckpoint) missingPlanSteps(plan *AIPlan) []string {
 }
 
 func (s *Service) saveAIRound(ctx context.Context, t storage.AITask, cp aiCheckpoint) error {
-	cp.compact()
-	sealed, err := s.vault.Seal(marshal(cp), "ai-checkpoint:"+t.ID)
+	sealed, err := s.vault.Seal(cp.checkpointData(), "ai-checkpoint:"+t.ID)
 	if err != nil {
 		return ErrStorage
 	}
-	r := s.db.WithContext(ctx).Model(&storage.AITask{}).Where("id = ? AND status = 'running' AND run_id = ? AND cancel_requested = false", t.ID, t.RunID).Updates(map[string]any{"checkpoint": sealed, "tool_in_flight": false})
+	r := s.db.WithContext(ctx).Model(&storage.AITask{}).Where("id = ? AND status = 'running' AND run_id = ? AND cancel_requested = false", t.ID, t.RunID).Updates(map[string]any{
+		"checkpoint": sealed, "tool_in_flight": false, "result": marshal(map[string]any{"rounds": cp.Rounds}),
+	})
 	if r.Error != nil {
 		return ErrStorage
 	}
@@ -89,9 +90,11 @@ func (s *Service) readAICheckpoint(t storage.AITask) (aiCheckpoint, error) {
 	return cp, nil
 }
 
-func (cp *aiCheckpoint) compact() {
-	// Drop whole assistant/tool exchanges, never an individual tool response.
-	for len(cp.Messages) > 1 && len(marshal(cp.Messages)) > 128<<10 {
+// Keep completed rounds intact across worker leases so the next model step
+// can summarize them. This is only a last-resort guard for MEDIUMBLOB storage.
+func (cp aiCheckpoint) checkpointData() []byte {
+	raw := marshal(cp)
+	for len(cp.Messages) > 1 && len(raw) > 12<<20 {
 		end := 1
 		for end < len(cp.Messages) && cp.Messages[end].Role == "tool" {
 			end++
@@ -99,23 +102,15 @@ func (cp *aiCheckpoint) compact() {
 		if end == len(cp.Messages) {
 			break
 		}
-		for _, m := range cp.Messages[:end] {
-			if m.Role == "tool" || m.Role == "user" {
-				value := []rune(m.Content)
-				cp.Notes += "\n" + m.Role + " " + string(value[:min(len(value), 500)])
-			}
-		}
+		cp.Notes = aiExcerpt(cp.Notes+"\n"+aiWorkTranscript(cp.Messages[:end], 2048), 2048)
 		cp.Messages = cp.Messages[end:]
+		raw = marshal(cp)
 	}
-	notes := []rune(cp.Notes)
-	if len(notes) > 8000 {
-		cp.Notes = string(notes[len(notes)-8000:])
-	}
+	return raw
 }
 
 func (s *Service) yieldAI(ctx context.Context, t storage.AITask, cp aiCheckpoint, status, phase string, delay time.Duration) error {
-	cp.compact()
-	sealed, err := s.vault.Seal(marshal(cp), "ai-checkpoint:"+t.ID)
+	sealed, err := s.vault.Seal(cp.checkpointData(), "ai-checkpoint:"+t.ID)
 	if err != nil {
 		return ErrStorage
 	}

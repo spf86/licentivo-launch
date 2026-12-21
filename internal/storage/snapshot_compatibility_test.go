@@ -39,6 +39,14 @@ func TestLegacySnapshotWithoutAITables(t *testing.T) {
 	}
 }
 
+func TestSnapshotBeforeAIMemory(t *testing.T) {
+	snap := Snapshot{Format: "licentivo-launch-backup-v1", MasterKey: make([]byte, 32), Tables: []SnapshotTable{{Name: "ai_conversations", Rows: json.RawMessage(`[{"ID":"existing"}]`)}}}
+	entries, err := snapshotEntries(snap, []string{"ai_conversations", "ai_memory_books"})
+	if err != nil || string(entries["ai_memory_books"]) != "[]" || string(entries["ai_conversations"]) != `[{"ID":"existing"}]` {
+		t.Fatal("pre-memory archive rejected", err)
+	}
+}
+
 func TestSnapshotBeforeReversalTableRemainsRestorable(t *testing.T) {
 	base := Snapshot{Format: "licentivo-launch-backup-v1", MasterKey: make([]byte, 32), Tables: []SnapshotTable{{Name: "payments", Rows: json.RawMessage("[]")}, {Name: "orders", Rows: json.RawMessage("[]")}}}
 	names := []string{"orders", "payments", "payment_reversals"}

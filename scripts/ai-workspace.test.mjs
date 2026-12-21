@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {memoryCards} from '../internal/httpapi/web/ai-memory.js';
 import {artifactCard,aiPresets,aiTimeline,groupAIProviders,uploadCard,messageUploadCard} from '../internal/httpapi/web/ai-workspace.js';
 
 test('receipts anchor approvals and files to their own tool call across later messages',()=>{
@@ -10,6 +11,27 @@ test('receipts anchor approvals and files to their own tool call across later me
   const timeline=aiTimeline({messages,tasks,artifacts:[{id:'doc',task_id:'parent'}]});
   assert.deepEqual(timeline.map(e=>e.value.id),['request','parent','proposal','child','file','doc','query','next']);
  }
+});
+
+test('compaction notices stay between the original request and reply without displacing receipts',()=>{
+ const messages=[
+  {id:'ask',task_id:'chat',role:'user',content:'继续'},
+  {id:'tool',task_id:'chat',role:'tool',content:'propose_change\n{"task_id":"review"}'},
+  {id:'compressed',task_id:'chat',role:'context',content:'已自动压缩上下文'},
+  {id:'reply',task_id:'chat',role:'assistant',content:'已处理'},
+ ];
+ const tasks=[{id:'chat',kind:'chat',status:'completed'},{id:'review',kind:'operation',status:'completed',parent_task_id:'chat'}];
+ assert.deepEqual(aiTimeline({messages,tasks}).map(e=>e.value.id),['ask','tool','review','compressed','reply']);
+});
+
+test('memory cards escape content, surface conflicts first and search pending values',()=>{
+ const items=[{id:'1',topic:'报表格式',value:'Excel'},{id:'2',topic:'<script>',value:'<img onerror=bad>',pending:'Orchid & Co'}];
+ const cards=memoryCards(items);
+ assert.ok(cards.indexOf('data-memory-id="2"')<cards.indexOf('data-memory-id="1"'));
+ assert.ok(cards.includes('data-memory-action="accept"')&&cards.includes('data-memory-action="keep"'));
+ assert.ok(!cards.includes('<script>')&&!cards.includes('<img')&&cards.includes('Orchid &amp; Co'));
+ assert.ok(!memoryCards(items,'orchid').includes('Excel'));
+ assert.ok(memoryCards([]).includes('还没有长期记忆'));
 });
 
 test('generated media can only link to authenticated first-party artifact routes',()=>{

@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -60,10 +61,10 @@ func TestModelDiscoveryAndMultimodalProtocols(t *testing.T) {
 		if r.Method != "GET" || r.URL.Path != "/v1/models" {
 			t.Fatal("catalog request")
 		}
-		return `{"data":[{"id":"chat"},{"id":"vision","display_name":"Vision"},{"id":"chat"}]}`
+		return `{"data":[{"id":"chat","context_length":65536},{"id":"vision","display_name":"Vision","context_window":"unknown","max_input_tokens":16000},{"id":"chat"}]}`
 	})
 	models, err := c.Models(context.Background(), p)
-	if err != nil || len(models) != 2 || models[1].Name != "Vision" {
+	if err != nil || len(models) != 2 || models[1].Name != "Vision" || models[0].ContextWindow != 65536 || models[1].ContextWindow != 16000 {
 		t.Fatal(models, err)
 	}
 	for _, protocol := range []string{"openai", "anthropic"} {
@@ -91,6 +92,34 @@ func TestModelDiscoveryAndMultimodalProtocols(t *testing.T) {
 		})
 		if _, err := c.Chat(context.Background(), p, []Message{{Role: "user", Content: "inspect", Images: []Image{{MIME: "image/png", Data: []byte("png")}}}}, nil); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestChatContextRejection(t *testing.T) {
+	for _, tc := range []struct {
+		protocol string
+		status   int
+		body     string
+		want     bool
+	}{
+		{"openai", 400, `{"error":{"code":"context_length_exceeded","message":"private-echo"}}`, true},
+		{"anthropic", 400, `{"error":{"type":"invalid_request_error","message":"prompt is too long: private-echo"}}`, true},
+		{"openai", 422, `{"error":{"code":400,"message":"This model's maximum context length is 8192 tokens"}}`, true},
+		{"openai", 400, `{"error":{"message":"invalid tool private-echo"}}`, false},
+		{"openai", 413, "request too large", false},
+		{"anthropic", 429, `{"error":{"message":"prompt is too long"}}`, false},
+		{"openai", 503, `{"error":{"code":"context_length_exceeded"}}`, false},
+		{"openai", 200, `{"choices":[{"finish_reason":"length","message":{"content":"partial"}}]}`, false},
+		{"anthropic", 200, `{"stop_reason":"max_tokens","content":[]}`, false},
+	} {
+		p := Provider{Protocol: tc.protocol, Capability: "chat", Model: "test", BaseURL: "https://api.example.com"}
+		c := &Client{HTTP: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+		})}}
+		_, err := c.Chat(context.Background(), p, []Message{{Role: "user", Content: "question"}}, nil)
+		if err == nil || errors.Is(err, ErrContextLength) != tc.want || strings.Contains(err.Error(), "private-echo") {
+			t.Errorf("unexpected error for %s %d: %v", tc.protocol, tc.status, err)
 		}
 	}
 }

@@ -26,6 +26,9 @@ type AIOperationView struct {
 }
 
 var aiRecordLabels = map[string]string{
+	"ai.memory.save": "保存长期记忆", "ai.memory.forget": "遗忘一条记忆", "ai.memory.clear": "清空长期记忆",
+	"ai.memory.accept": "采纳新记忆", "ai.memory.keep": "保留原记忆", "ai.memory.learn": "提取长期记忆",
+	"ai.memory.settings": "更改记忆设置", "ai.memory.expire": "清理到期记忆",
 	"ai.form.requested": "请求在后台完成操作", "ai.task.form_done": "管理员已反馈页面操作完成", "ai.tool.open_admin_form": "打开后台操作页面",
 	"ai.task.auto_confirm": "按本次授权自动审批", "ai.task.disable_auto": "关闭本次自动审批", "ai.task.continue": "继续已保存的任务", "ai.tool.export_csv": "导出 CSV 文件",
 	"ai.models.refreshed": "刷新模型列表", "ai.plan.proposed": "生成任务计划", "ai.tool.propose_plan": "规划执行步骤", "ai.chat.steered": "补充任务要求", "ai.task.stop": "请求停止任务", "ai.task.cancelled": "任务已停止", "ai.conversation.rename": "重命名会话", "ai.conversation.archive": "归档会话", "ai.mcp.created": "创建 MCP 连接", "ai.mcp.revoked": "撤销 MCP 连接", "ai.tool.mcp_get_task": "MCP 查询任务",
@@ -66,7 +69,7 @@ func (s *Service) AIOperations(ctx context.Context, p Principal, in AIOperationQ
 	q := s.db.WithContext(ctx).Table("audit_entries AS a").Joins("LEFT JOIN users AS u ON u.id = a.actor_id").Joins("LEFT JOIN ai_tasks AS t ON a.object_type = 'ai_task' AND t.id = a.object_id").Where("a.action LIKE ?", "ai.%")
 	if in.Query != "" {
 		pattern := "%" + literalSearch(strings.ToLower(strings.TrimSpace(in.Query))) + "%"
-		q = q.Where("(LOWER(u.email) LIKE ? ESCAPE '!' OR LOWER(a.reason) LIKE ? ESCAPE '!' OR LOWER(a.action) LIKE ? ESCAPE '!')", pattern, pattern, pattern)
+		q = q.Where("(LOWER(u.email) LIKE ? ESCAPE '!' OR LOWER(a.reason) LIKE ? ESCAPE '!' OR LOWER(CONVERT(a.action USING utf8mb4)) LIKE ? ESCAPE '!')", pattern, pattern, pattern)
 	}
 	switch in.Kind {
 	case "":
@@ -75,7 +78,7 @@ func (s *Service) AIOperations(ctx context.Context, p Principal, in AIOperationQ
 	case "tasks":
 		q = q.Where("a.action LIKE ? OR a.action IN ?", "ai.task.%", []string{"ai.change.proposed", "ai.media.proposed", "ai.plan.proposed", "ai.form.requested", "ai.chat.queued", "ai.chat.steered"})
 	case "settings":
-		q = q.Where("a.action IN ?", []string{"ai.provider.saved", "ai.models.refreshed", "ai.schedule.saved", "ai.mcp.created", "ai.mcp.revoked"})
+		q = q.Where("a.action IN ? OR a.action LIKE 'ai.memory.%'", []string{"ai.provider.saved", "ai.models.refreshed", "ai.schedule.saved", "ai.mcp.created", "ai.mcp.revoked"})
 	default:
 		return nil, ErrInvalid
 	}

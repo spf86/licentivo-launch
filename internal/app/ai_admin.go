@@ -301,6 +301,9 @@ func (s *Service) AIConversation(ctx context.Context, p Principal, id string) (m
 	tv := []AITaskView{}
 	var fileIDs []string
 	for _, m := range msgs {
+		if m.Role == "memory_request" {
+			m.Role = "user"
+		}
 		files := aiMessageFiles(m.Files)
 		for _, file := range files {
 			fileIDs = append(fileIDs, file.ID)
@@ -345,6 +348,14 @@ func aiRequestKey(owner, key string) string {
 	sum := sha256.Sum256([]byte(owner + "\x00" + key))
 	return hex.EncodeToString(sum[:])
 }
+
+func aiAuditTitle(task storage.AITask) string {
+	if task.Kind == "chat" || task.Kind == "planning" {
+		return "AI 对话"
+	}
+	return task.Title
+}
+
 func (s *Service) SendAIMessage(ctx context.Context, p Principal, id string, in AIChatInput) (AITaskView, error) {
 	if !p.IsAdmin() {
 		return AITaskView{}, ErrForbidden
@@ -424,7 +435,13 @@ func (s *Service) SendAIMessage(ctx context.Context, p Principal, id string, in 
 		if err != nil {
 			return err
 		}
-		if err := tx.Create(&storage.AIMessage{ID: messageID, ConversationID: id, TaskID: task.ID, Role: "user", Content: in.Content, Files: marshal(files), CreatedAt: now()}).Error; err != nil {
+		role := "user"
+		if directMemoryCommand(task).command {
+			// Visible to the author, but excluded from future model history
+			// and from the conversation summarizer, including after forgetting.
+			role = "memory_request"
+		}
+		if err := tx.Create(&storage.AIMessage{ID: messageID, ConversationID: id, TaskID: task.ID, Role: role, Content: in.Content, Files: marshal(files), CreatedAt: now()}).Error; err != nil {
 			return err
 		}
 		updates := map[string]any{"updated_at": now(), "provider_id": pr.ID, "model": selected.Model}
@@ -434,7 +451,7 @@ func (s *Service) SendAIMessage(ctx context.Context, p Principal, id string, in 
 		if err := tx.Model(&c).Updates(updates).Error; err != nil {
 			return err
 		}
-		return audit(tx, p.User.ID, "ai.chat.queued", "ai_task", task.ID, title)
+		return audit(tx, p.User.ID, "ai.chat.queued", "ai_task", task.ID, aiAuditTitle(task))
 	})
 	return aiTaskView(task), databaseError(err)
 }
@@ -596,7 +613,7 @@ func (s *Service) DecideAITask(ctx context.Context, p Principal, id, decision st
 		if err := tx.Save(&t).Error; err != nil {
 			return err
 		}
-		return audit(tx, p.User.ID, "ai.task."+decision, "ai_task", id, t.Title)
+		return audit(tx, p.User.ID, "ai.task."+decision, "ai_task", id, aiAuditTitle(t))
 	})
 	return aiTaskView(t), databaseError(err)
 }

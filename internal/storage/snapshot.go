@@ -174,7 +174,7 @@ func snapshotEntries(snap Snapshot, tableNames []string) (map[string]json.RawMes
 	}
 	for _, name := range tableNames {
 		if _, exists := entries[name]; !exists {
-			if name == "document_libraries" || name == "ai_uploads" || name == "ai_mcp_connections" {
+			if name == "document_libraries" || name == "ai_uploads" || name == "ai_mcp_connections" || name == "ai_memory_books" {
 				entries[name] = json.RawMessage("[]")
 				continue
 			}

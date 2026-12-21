@@ -1007,6 +1007,12 @@ func TestAIAdminWorkflow(t *testing.T) {
 			t.Fatal("expired token accepted")
 		}
 	})
+	t.Run("automatic context compaction", func(t *testing.T) {
+		testAIContext(t, db, svc, client, app.Principal{User: users["admin"], Role: "admin"}, chatModel.ID)
+	})
+	t.Run("long term memory", func(t *testing.T) {
+		testAIMemory(t, db, svc, client, app.Principal{User: users["admin"], Role: "admin"}, chatModel.ID, request)
+	})
 	if preview != "" {
 		if db.Model(&storage.AISchedule{}).Where("owner_id = ?", users["admin"].ID).Update("enabled", false).Error != nil {
 			t.Fatal("disable fixture schedules before UI preview")

@@ -21,6 +21,16 @@ func (a *application) registerAI(mux *http.ServeMux) {
 	register("GET /api/v1/admin/ai/providers", 0, func(w http.ResponseWriter, r *http.Request, p app.Principal) (any, error) {
 		return a.service.AIProviders(r.Context(), p)
 	})
+	register("GET /api/v1/admin/ai/memories", 0, func(w http.ResponseWriter, r *http.Request, p app.Principal) (any, error) {
+		return a.service.AIMemories(r.Context(), p)
+	})
+	register("POST /api/v1/admin/ai/memories", 45, func(w http.ResponseWriter, r *http.Request, p app.Principal) (any, error) {
+		var in app.AIMemoryCommand
+		if err := input(w, r, &in); err != nil {
+			return nil, err
+		}
+		return a.service.ChangeAIMemory(r.Context(), p, in)
+	})
 	register("POST /api/v1/admin/ai/providers/{id}/refresh", 10, func(w http.ResponseWriter, r *http.Request, p app.Principal) (any, error) {
 		return a.service.RefreshAIModels(r.Context(), p, r.PathValue("id"))
 	})

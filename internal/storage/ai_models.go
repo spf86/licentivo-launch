@@ -23,14 +23,16 @@ type AIProvider struct {
 }
 
 type AIConversation struct {
-	Model      string    `gorm:"type:varchar(150);not null;default:''"`
-	Archived   bool      `gorm:"not null;default:false"`
-	ID         string    `gorm:"type:char(36);primaryKey"`
-	OwnerID    string    `gorm:"type:char(36);not null;index"`
-	ProviderID string    `gorm:"type:char(36);not null"`
-	Title      string    `gorm:"type:varchar(160);not null"`
-	CreatedAt  time.Time `gorm:"type:datetime(6);not null"`
-	UpdatedAt  time.Time `gorm:"type:datetime(6);not null"`
+	// Derived from the original messages. Rebuild on restore, never expose in views.
+	ContextSummary []byte    `gorm:"type:blob" json:"-"`
+	Model          string    `gorm:"type:varchar(150);not null;default:''"`
+	Archived       bool      `gorm:"not null;default:false"`
+	ID             string    `gorm:"type:char(36);primaryKey"`
+	OwnerID        string    `gorm:"type:char(36);not null;index"`
+	ProviderID     string    `gorm:"type:char(36);not null"`
+	Title          string    `gorm:"type:varchar(160);not null"`
+	CreatedAt      time.Time `gorm:"type:datetime(6);not null"`
+	UpdatedAt      time.Time `gorm:"type:datetime(6);not null"`
 }
 
 type AIMessage struct {
@@ -41,6 +43,18 @@ type AIMessage struct {
 	Role           string          `gorm:"type:varchar(16);not null"`
 	Content        string          `gorm:"type:mediumtext;not null"`
 	CreatedAt      time.Time       `gorm:"type:datetime(6);not null;index"`
+}
+
+// The bounded collection is locked and encrypted as one unit per administrator.
+// Topics, values, pending alternatives and source IDs never appear in SQL keys.
+type AIMemoryBook struct {
+	OwnerID    string     `gorm:"type:char(36);primaryKey"`
+	Revision   uint64     `gorm:"not null;default:0"`
+	Disabled   bool       `gorm:"not null;default:false"`
+	ManualOnly bool       `gorm:"not null;default:false"`
+	Barrier    *time.Time `gorm:"type:datetime(6)"`
+	NextExpiry *time.Time `gorm:"type:datetime(6);index"`
+	Ciphertext []byte     `gorm:"type:mediumblob"`
 }
 
 type AITask struct {

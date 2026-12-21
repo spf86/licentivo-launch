@@ -185,7 +185,8 @@ func (s *Service) ChangeAIConversation(ctx context.Context, p Principal, id stri
 		if err := tx.Save(&c).Error; err != nil {
 			return err
 		}
-		return audit(tx, p.User.ID, "ai.conversation."+in.Action, "ai_conversation", id, c.Title)
+		// The title can contain the author's first message, including preferences.
+		return audit(tx, p.User.ID, "ai.conversation."+in.Action, "ai_conversation", id, "AI 对话")
 	}))
 }
 

@@ -30,6 +30,78 @@ Conversation menus support renaming and archiving. Archiving hides the conversat
 pauses its schedules, stops its chat work and revokes its MCP connection when present.
 Task details and operation records retain the execution evidence.
 
+## Long-term memory
+
+Open **AI assistant → 长期记忆** to search, add, edit or forget preferences and
+project facts. Each administrator has a separate encrypted collection of up to
+100 topics. Cross-conversation recall and automatic extraction are enabled by
+default. Turn off extraction for manual control, or turn off recall to pause
+both features while keeping saved items available to manage.
+
+In an ordinary chat, send `记住：报表格式=Excel` to save a preference or
+`忘记报表格式` to forget that topic. Send the command on its own without files.
+Launch handles these commands locally and excludes them from future model
+history. They remain visible in the original conversation.
+
+After a successful interactive turn, phrases suggesting a lasting preference
+can trigger an additional billable request to the selected chat model. The
+extractor receives only qualifying text typed in this turn, including recent
+follow-ups. It has no tools. Launch checks that proposed values occur in the
+source, filters common sensitive patterns and saves at most three facts per
+turn. Avoid entering secrets. Extraction can miss or misclassify a preference.
+Use the manager to review it or include `不要记住` in a message to skip extraction.
+
+For each eligible chat step, Launch selects up to six items locally using
+topic, word overlap and recency, then sends them to the selected model as
+reference material. Mark an item for all conversations to make it generally
+applicable. The current request takes precedence. Scheduled checks and MCP
+requests do not use this collection. A clear correction can update an inferred
+value. Other changes to an existing value suspend recall for that topic until
+you keep the original, accept the proposal or edit the item.
+
+Inferred items expire 180 days after extraction or correction. Saving an
+inferred item explicitly with the same value makes it permanent. New manual
+entries default to indefinite retention. The editor offers a choice of expiry dates.
+Expired items immediately stop appearing in recall and the AI worker removes
+them from storage. Forgetting or clearing stops future recall and blocks older
+tasks from writing the data back. It leaves existing chat and task history,
+backups and requests already sent to a provider intact.
+
+The administrator API exposes `GET /api/v1/admin/ai/memories` and
+`POST /api/v1/admin/ai/memories`. A mutation requires the last read `revision`
+and an `action` of `save`, `forget`, `clear`, `keep`, `accept` or `settings`.
+Reload after a stale revision response (HTTP 409) before choosing again.
+
+## Automatic context compaction
+
+The assistant checks the estimated input size before each model step, including
+the system instructions, approved plan, current attachments, tool definitions
+and results. It uses the selected model's catalog window when available, with a
+32,768-token default and a local cap of 131,072. It starts summarizing older
+messages near 75% of this window or when more than 64 unsummarized conversation
+messages accumulate. Image and text costs are estimates.
+
+The selected chat model merges older records with the previous summary. This
+can add billable model requests. Long histories are processed in batches.
+Summary requests have no tools. They exclude the current prompt, attachment
+bytes and private reasoning. The chat displays **已自动压缩上下文** when finished.
+Original messages remain in the database. The encrypted conversation summary
+is scoped to its owner and conversation and can be rebuilt after a restore.
+Separate task summaries stay in the encrypted checkpoint.
+
+The assistant keeps the current request, the latest additional instruction
+and the latest approval receipt intact. Tool calls and their results stay
+together. Summaries are reference material only. The server still checks
+permissions, approvals and completed plan steps independently. Oversized
+records may be excerpted. If summarization fails, the assistant uses excerpts
+and recent messages without advancing the saved conversation summary.
+
+When a provider explicitly rejects an overlong input, Launch retries the chat
+step once if it can make the request smaller. This does not replay tools.
+Timeouts, rate limits and truncated output do not trigger this retry. If the
+current request alone is too large, reduce the attachments or use a model
+with a larger window.
+
 ## Uploads and planning
 
 The attachment button accepts up to four files per message, 8 MB each: UTF-8,
