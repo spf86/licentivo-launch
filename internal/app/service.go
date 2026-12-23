@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -60,15 +61,22 @@ type Config struct {
 	ApplyTLSCertificate      func(*tls.Certificate)
 }
 type Service struct {
-	aiTransport   *ai.Client
-	db            *gorm.DB
-	vault         *security.Vault
-	config        Config
-	dummyHash     string
-	uploadDir     string
-	publicURL     atomic.Value
-	licensingTurn atomic.Uint64
-	loginGuard    *loginThrottle
+	aiTransport        *ai.Client
+	db                 *gorm.DB
+	vault              *security.Vault
+	config             Config
+	dummyHash          string
+	uploadDir          string
+	publicURL          atomic.Value
+	licensingTurn      atomic.Uint64
+	loginGuard         *loginThrottle
+	commerce           commerceRuntime
+	providers          sync.Map
+	bridges            sync.Map
+	licensors          sync.Map
+	mailSender         cachedMailSenderState
+	migrationIdleUntil atomic.Int64
+	publicCache        *siteCache
 }
 
 func New(ctx context.Context, db *gorm.DB, config Config) (*Service, error) {
@@ -90,7 +98,7 @@ func New(ctx context.Context, db *gorm.DB, config Config) (*Service, error) {
 	if err := os.MkdirAll(uploadDir, 0o700); err != nil {
 		return nil, err
 	}
-	s := &Service{db: db, vault: vault, config: config, dummyHash: dummy, uploadDir: uploadDir, aiTransport: ai.NewClient(), loginGuard: newLoginThrottle()}
+	s := &Service{db: db, vault: vault, config: config, dummyHash: dummy, uploadDir: uploadDir, aiTransport: ai.NewClient(), loginGuard: newLoginThrottle(), publicCache: newSiteCache(30 * time.Second)}
 	ref, err := security.RandomReference()
 	if err != nil {
 		return nil, err
@@ -127,12 +135,9 @@ func New(ctx context.Context, db *gorm.DB, config Config) (*Service, error) {
 		return nil, ErrStorage
 	}
 	// Fixed customer-facing interface text is bundled with the application.
-	// Remove the legacy DeepL work item so only administrator-authored content
-	// consumes translation quota.
-	if err := db.WithContext(ctx).Where("resource_type = ?", "site_ui").Delete(&storage.ContentTranslation{}).Error; err != nil {
-		return nil, ErrStorage
-	}
-	if err := db.WithContext(ctx).Where("resource_type = ?", "site_ui").Delete(&storage.TranslationTask{}).Error; err != nil {
+	// Versioned one-time data migrations retire legacy DeepL site_ui work items
+	// and normalize pending payment-event ready timestamps once per database.
+	if err := storage.RunMigrations(ctx, db, appMigrations()); err != nil {
 		return nil, ErrStorage
 	}
 	if config.ApplyTLSCertificate != nil {
@@ -232,10 +237,15 @@ type Principal struct {
 func (p Principal) View() UserView {
 	return viewUser(p.User, p.Role)
 }
-func (p Principal) CanManage() bool {
-	return !p.User.PasswordChangeRequired && (p.Role == "admin" || p.Role == "operations")
+func (p Principal) isActive() bool {
+	return p.User.Status == "" || p.User.Status == "active"
 }
-func (p Principal) IsAdmin() bool { return !p.User.PasswordChangeRequired && p.Role == "admin" }
+func (p Principal) CanManage() bool {
+	return p.isActive() && !p.User.PasswordChangeRequired && (p.Role == "admin" || p.Role == "operations")
+}
+func (p Principal) IsAdmin() bool {
+	return p.isActive() && !p.User.PasswordChangeRequired && p.Role == "admin"
+}
 
 func viewUser(user storage.User, role string) UserView {
 	return UserView{ID: user.ID, Email: user.Email, Verified: user.EmailVerifiedAt != nil, Role: role, FullAccess: role == "admin" && !user.PasswordChangeRequired, PasswordChangeRequired: user.PasswordChangeRequired}

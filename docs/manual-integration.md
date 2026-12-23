@@ -2,7 +2,7 @@
 
 本指南适用于 Licentivo 提供方。已有其他授权系统的商户，可在后台“授权选择与自定义”选择自定义服务，按[自定义授权 API 与对接流程](external-licensing.md)接入，并继续使用自有授权系统的 SDK。
 
-> 当前源码采用账号身份交换：Launch 服务端 `0.3.14-beta` → Launch SDK `0.1.10` → 内置官方 SDK `0.11.9`。必需的 Licentivo 接口、服务端/数据库要求及发行包验证边界见[版本兼容性指南](sdk-compatibility.md)，职责与旧数据迁移见[购买期限与账号 SDK 边界](account-purchase-boundary.md)。
+> 当前源码采用账号身份交换：Launch 服务端 `0.3.15-beta` → Launch SDK `0.1.10` → 内置官方 SDK `0.11.9`。必需的 Licentivo 接口、服务端/数据库要求及发行包验证边界见[版本兼容性指南](sdk-compatibility.md)，职责与旧数据迁移见[购买期限与账号 SDK 边界](account-purchase-boundary.md)。
 
 只安装对应语言的 Launch 接入包。Launch 包内部包含官方 SDK、默认适配器和链接配置；官方授权地址固定为 `https://www.licentivo.com`。程序使用购买者在当前 Launch 商店注册的账号登录。
 

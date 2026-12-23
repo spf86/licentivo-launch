@@ -49,6 +49,10 @@ func (s *Service) paymentProvider(ctx context.Context, account storage.PaymentAc
 	if s.config.PaymentFactory != nil {
 		return s.config.PaymentFactory(ctx, account)
 	}
+	cacheKey := secretCacheKey{id: account.ID, secretID: account.CredentialSecretID}
+	if cached, ok := s.providers.Load(cacheKey); ok {
+		return cached.(ports.PaymentProvider), nil
+	}
 	plain, err := s.readSecret(ctx, account.CredentialSecretID)
 	if err != nil {
 		return nil, err
@@ -57,7 +61,12 @@ func (s *Service) paymentProvider(ctx context.Context, account storage.PaymentAc
 	if json.Unmarshal(plain, &config) != nil || config.Provider != account.Provider || config.Environment != account.Environment || config.MerchantRef != account.MerchantRef {
 		return nil, ErrStorage
 	}
-	return provider(config)
+	client, err := provider(config)
+	if err != nil {
+		return nil, err
+	}
+	actual, _ := s.providers.LoadOrStore(cacheKey, client)
+	return actual.(ports.PaymentProvider), nil
 }
 func (s *Service) readSecret(ctx context.Context, id string) ([]byte, error) {
 	var record storage.SecretRecord
@@ -183,11 +192,20 @@ func (s *Service) licensingProvider(ctx context.Context, connection storage.Lice
 	if s.config.LicensingFactory != nil {
 		return s.config.LicensingFactory(ctx, connection)
 	}
+	cacheKey := secretCacheKey{id: connection.ID, secretID: connection.CredentialSecretID}
+	if cached, ok := s.licensors.Load(cacheKey); ok {
+		return cached.(ports.LicensingProvider), nil
+	}
 	key, err := s.readSecret(ctx, connection.CredentialSecretID)
 	if err != nil {
 		return nil, err
 	}
-	return licentivo.NewClient(licentivo.ClientConfig{BaseURL: LicentivoServiceURL, APIKey: string(key)})
+	client, err := licentivo.NewClient(licentivo.ClientConfig{BaseURL: LicentivoServiceURL, APIKey: string(key)})
+	if err != nil {
+		return nil, err
+	}
+	actual, _ := s.licensors.LoadOrStore(cacheKey, client)
+	return actual.(ports.LicensingProvider), nil
 }
 func (s *Service) SaveLicenseSettings(ctx context.Context, p Principal, in LicenseSettings) (map[string]any, error) {
 	if !p.IsAdmin() {

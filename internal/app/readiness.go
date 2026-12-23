@@ -22,10 +22,11 @@ type OperationalCheck struct {
 }
 
 type OperationalReadiness struct {
-	Checks      []OperationalCheck `json:"checks"`
-	ReadyCount  int                `json:"ready_count"`
-	Total       int                `json:"total"`
-	GeneratedAt time.Time          `json:"generated_at"`
+	Checks      []OperationalCheck     `json:"checks"`
+	Workers     []CommerceWorkerStatus `json:"workers,omitempty"`
+	ReadyCount  int                    `json:"ready_count"`
+	Total       int                    `json:"total"`
+	GeneratedAt time.Time              `json:"generated_at"`
 }
 
 func readinessCheck(key, label, status, detail, target string, checked *time.Time) OperationalCheck {
@@ -199,15 +200,32 @@ func (s *Service) OperationalReadiness(ctx context.Context, p Principal, run str
 	var runtime storage.RuntimeStatus
 	_ = s.db.WithContext(ctx).First(&runtime, "id = ?", 1).Error
 	workerReady := runtime.CommerceHeartbeat != nil && runtime.MailHeartbeat != nil && at.Sub(*runtime.CommerceHeartbeat) < time.Minute && at.Sub(*runtime.MailHeartbeat) < time.Minute
-	var queued, attention int64
-	_ = s.db.WithContext(ctx).Model(&storage.SyncTask{}).Where("status IN ('pending','running','retrying')").Count(&queued).Error
-	_ = s.db.WithContext(ctx).Model(&storage.SyncTask{}).Where("status = 'manual_review'").Count(&attention).Error
+	workers, workerErr := s.commerceHealth(ctx, at)
+	var attention int64
+	var paused, failed, stalled int
+	for _, worker := range workers {
+		attention += worker.Review
+		switch worker.State {
+		case "paused":
+			paused++
+		case "failed":
+			failed++
+		case "stalled", "stopped", "starting":
+			stalled++
+		}
+	}
 	workerStatus := "ready"
-	workerDetail := fmt.Sprintf("授权队列 %d 项，需人工处理 %d 项；邮件与交易后台任务正在运行", queued, attention)
-	if !workerReady {
+	workerDetail := "邮件和各后台任务的心跳正常"
+	if workerErr != nil {
+		workerStatus, workerDetail = "failed", "无法读取后台任务队列，请检查数据库"
+	} else if !workerReady || stalled > 0 {
 		workerStatus, workerDetail = "failed", "后台任务心跳中断，请检查 Launch 进程"
+	} else if failed > 0 {
+		workerStatus, workerDetail = "warning", fmt.Sprintf("%d 个后台任务最近一轮执行失败，将按计划重试", failed)
+	} else if paused > 0 {
+		workerStatus, workerDetail = "warning", "正在核对备份恢复后的交易，身份撤销仍在运行"
 	} else if attention > 0 {
-		workerStatus, workerDetail = "warning", fmt.Sprintf("后台任务正常，但有 %d 项授权任务需要人工处理", attention)
+		workerStatus, workerDetail = "warning", fmt.Sprintf("有 %d 项任务需要核对，请查看各队列明细", attention)
 	}
 	checks = append(checks, readinessCheck("workers", "后台任务", workerStatus, workerDetail, "#/admin/operations", runtime.CommerceHeartbeat))
 
@@ -311,7 +329,7 @@ func (s *Service) OperationalReadiness(ctx context.Context, p Principal, run str
 		checks = append(checks, readinessCheck("payments", "支付与退款通知", status, detail, "#/admin/settings/payments", latest))
 	}
 
-	report := OperationalReadiness{Checks: checks, Total: len(checks), GeneratedAt: at}
+	report := OperationalReadiness{Checks: checks, Workers: workers, Total: len(checks), GeneratedAt: at}
 	for _, check := range checks {
 		if check.Ready {
 			report.ReadyCount++

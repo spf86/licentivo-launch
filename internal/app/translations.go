@@ -897,13 +897,23 @@ func translatePayload(ctx context.Context, client ports.Translator, sourceLocale
 }
 
 func (s *Service) failTranslation(ctx context.Context, task storage.TranslationTask, lease string) error {
+	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if ctx.Err() != nil {
+		// Process shutdown is not a DeepL failure. Keep any completed locales
+		// and make this claim immediately available to the next process.
+		return databaseError(s.db.WithContext(finish).Model(&storage.TranslationTask{}).
+			Where("id = ? AND lease_token = ?", task.ID, lease).
+			Updates(map[string]any{"status": "pending", "available_at": now(), "attempts": task.Attempts - 1, "lease_token": nil, "lease_until": nil}).Error)
+	}
+	s.commerce.failed(translationWorker)
 	status := "retrying"
 	if task.Attempts >= 8 {
 		status = "manual_review"
 	}
 	code := "DEEPL_REQUEST_FAILED"
 	delay := time.Duration(1<<min(task.Attempts, 10)) * time.Minute
-	return databaseError(s.db.WithContext(ctx).Model(&storage.TranslationTask{}).Where("id = ? AND lease_token = ?", task.ID, lease).Updates(map[string]any{"status": status, "available_at": now().Add(delay), "lease_token": nil, "lease_until": nil, "last_error_code": code}).Error)
+	return databaseError(s.db.WithContext(finish).Model(&storage.TranslationTask{}).Where("id = ? AND lease_token = ?", task.ID, lease).Updates(map[string]any{"status": status, "available_at": now().Add(delay), "lease_token": nil, "lease_until": nil, "last_error_code": code}).Error)
 }
 
 func (s *Service) ProcessTranslation(ctx context.Context) (bool, error) {
@@ -919,12 +929,12 @@ func (s *Service) ProcessTranslation(ctx context.Context) (bool, error) {
 	}
 	key, err := s.readSecret(ctx, settings.CredentialSecretID)
 	if err != nil {
-		return true, s.failTranslation(context.WithoutCancel(ctx), task, lease)
+		return true, s.failTranslation(ctx, task, lease)
 	}
 	client, err := s.translationProvider(settings.Edition, string(key))
 	clear(key)
 	if err != nil {
-		return true, s.failTranslation(context.WithoutCancel(ctx), task, lease)
+		return true, s.failTranslation(ctx, task, lease)
 	}
 	workCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -938,24 +948,28 @@ func (s *Service) ProcessTranslation(ctx context.Context) (bool, error) {
 			continue
 		}
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return true, s.failTranslation(context.WithoutCancel(ctx), task, lease)
+			return true, s.failTranslation(ctx, task, lease)
 		}
 		payload, err := translatePayload(workCtx, client, task.SourceLocale, locale.Code, task.SourceJSON)
 		if err != nil {
-			return true, s.failTranslation(context.WithoutCancel(ctx), task, lease)
+			return true, s.failTranslation(ctx, task, lease)
 		}
 		row := storage.ContentTranslation{ResourceType: task.ResourceType, ResourceID: task.ResourceID, Locale: locale.Code, SourceHash: append([]byte(nil), task.SourceHash...), Payload: payload}
 		if err := s.db.WithContext(workCtx).Clauses(clause.OnConflict{UpdateAll: true}).Create(&row).Error; err != nil {
-			return true, s.failTranslation(context.WithoutCancel(ctx), task, lease)
+			return true, s.failTranslation(ctx, task, lease)
 		}
 	}
-	finish := context.WithoutCancel(ctx)
+	finish, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer finishCancel()
 	if err := s.db.WithContext(finish).Model(&storage.TranslationTask{}).Where("id = ? AND lease_token = ?", task.ID, lease).Updates(map[string]any{"status": "succeeded", "lease_token": nil, "lease_until": nil, "last_error_code": nil}).Error; err != nil {
 		return true, databaseError(err)
 	}
-	if usage, usageErr := client.Usage(finish); usageErr == nil {
+	s.InvalidatePublicCache()
+	usageCtx, usageCancel := context.WithTimeout(ctx, 30*time.Second)
+	defer usageCancel()
+	if usage, usageErr := client.Usage(usageCtx); usageErr == nil {
 		checked := now()
-		_ = s.db.WithContext(finish).Model(&storage.TranslationSettings{}).Where("id = ?", 1).Updates(map[string]any{"character_count": usage.CharacterCount, "character_limit": usage.CharacterLimit, "last_checked_at": checked}).Error
+		_ = s.db.WithContext(usageCtx).Model(&storage.TranslationSettings{}).Where("id = ?", 1).Updates(map[string]any{"character_count": usage.CharacterCount, "character_limit": usage.CharacterLimit, "last_checked_at": checked}).Error
 	}
 	return true, nil
 }

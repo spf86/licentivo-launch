@@ -29,9 +29,22 @@ func (a *application) registerAIMCP(mux *http.ServeMux) {
 			http.Error(w, "Origin refused", 403)
 			return
 		}
-		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		ipKey := rateKey(a.clientIP(r))
+		if !a.limiter.allow("mcp-ip|"+ipKey, 120, time.Minute) || a.limiter.exceeded("mcp-authfail|"+ipKey, 15) {
+			w.Header().Set("Retry-After", "60")
+			http.Error(w, "Too many requests", 429)
+			return
+		}
+		token, hasBearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !hasBearer || token == "" {
+			a.limiter.allow("mcp-authfail|"+ipKey, 15, 15*time.Minute)
+			w.Header().Set("WWW-Authenticate", `Bearer realm="Launch MCP"`)
+			http.Error(w, "Invalid or expired MCP token", 401)
+			return
+		}
 		connection, p, err := a.service.AuthenticateAIMCP(r.Context(), token)
 		if err != nil {
+			a.limiter.allow("mcp-authfail|"+ipKey, 15, 15*time.Minute)
 			w.Header().Set("WWW-Authenticate", `Bearer realm="Launch MCP"`)
 			http.Error(w, "Invalid or expired MCP token", 401)
 			return

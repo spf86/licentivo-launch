@@ -15,7 +15,7 @@ func TestMySQLConnectionPolicyOverridesConflictingDSNOptions(t *testing.T) {
 	if !cfg.ParseTime || cfg.Loc != time.UTC || cfg.Params["time_zone"] != "'+00:00'" || cfg.MultiStatements {
 		t.Fatal("DSN options overrode the application time or statement policy")
 	}
-	if cfg.Timeout != 3*time.Second || cfg.ReadTimeout != 5*time.Second || cfg.WriteTimeout != 5*time.Second {
+	if cfg.Timeout != 3*time.Second || cfg.ReadTimeout != 30*time.Second || cfg.WriteTimeout != 30*time.Second {
 		t.Fatal("DSN options removed the bounded network timeouts")
 	}
 	query, err := url.ParseQuery(strings.SplitN(cfg.FormatDSN(), "?", 2)[1])

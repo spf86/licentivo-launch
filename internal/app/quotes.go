@@ -82,6 +82,7 @@ func (s *Service) Quote(ctx context.Context, p Principal, in QuoteInput, request
 	if s.db.WithContext(ctx).First(&target, "id = ? AND product_id = ?", in.PlanVersionID, in.ProductID).Error != nil || s.db.WithContext(ctx).First(&plan, "id = ?", target.PlanID).Error != nil {
 		return QuoteView{}, ErrNotFound
 	}
+	versionMarketing(&plan, target)
 	var publication storage.PlanPublication
 	if s.db.WithContext(ctx).First(&publication, "plan_id = ? AND environment = ? AND version_id = ? AND preview_only = false", plan.ID, in.Environment, target.ID).Error != nil {
 		return QuoteView{}, problem(409, "PLAN_NOT_FOR_SALE", "请选择已开放销售的套餐版本")
@@ -262,11 +263,12 @@ func (s *Service) OwnedPlans(ctx context.Context, p Principal, productID, enviro
 		if s.db.WithContext(ctx).First(&plan, "id = ? AND product_id = ?", publication.PlanID, productID).Error != nil {
 			continue
 		}
-		if plan.Status != "published" && !plan.AllowRenewal {
-			continue
-		}
 		if s.db.WithContext(ctx).First(&version, "id = ?", publication.VersionID).Error != nil {
 			return nil, ErrStorage
+		}
+		versionMarketing(&plan, version)
+		if plan.Status != "published" && !plan.AllowRenewal {
+			continue
 		}
 		view, _ := s.localizedPlanView(ctx, planView(plan, version), locale, source)
 		out = append(out, view)

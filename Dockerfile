@@ -1,15 +1,28 @@
+# syntax=docker/dockerfile:1.7
 ARG GO_VERSION=1.26.6
-FROM golang:${GO_VERSION}-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS build
+ARG TARGETOS
+ARG TARGETARCH
+ARG VERSION=""
 RUN apk add --no-cache ca-certificates
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY cmd ./cmd
 COPY internal ./internal
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/launch ./cmd/launch
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    LDFLAGS="-s -w"; \
+    if [ -n "$VERSION" ]; then LDFLAGS="$LDFLAGS -X main.version=$VERSION"; fi; \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath -buildvcs=false -ldflags="$LDFLAGS" -o /out/launch ./cmd/launch
 RUN mkdir -p /out/data/uploads && chmod 0700 /out/data/uploads
 
 FROM scratch
+ARG VERSION=""
+LABEL org.opencontainers.image.title="Licentivo Launch" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.licenses="SEE LICENSE IN /LICENSE"
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/launch /launch
 COPY --from=build --chown=65532:65532 /out/data/ /var/lib/licentivo-launch/

@@ -122,3 +122,44 @@
  .ai-approval-options fieldset { display: grid; }
  .ai-conversation:has(.ai-approval-options[open]) { min-height: 730px; }
 }
+
+.ai-task-action-pill { display:inline-block; margin-inline-start:8px; padding:2px 7px; border-radius:5px; background:var(--accent-soft,#eaf5ef); color:var(--accent-strong,#176b5b); font-size:11px; font-weight:600; vertical-align:middle; }
+.ai-task-inline-args, .copilot-task-diff { margin:8px 0; font-size:12px; }
+.ai-task-inline-args pre, .copilot-task-diff pre { max-height:180px; overflow:auto; padding:10px; border-radius:6px; background:var(--paper-soft,#f4f7f5); border:1px solid var(--line); font-size:11.5px; white-space:pre-wrap; overflow-wrap:anywhere; }
+
+/* Admin-only collapsible AI Copilot right drawer (referencing Licentivo console). */
+.copilot-toggle-btn { display:inline-flex; align-items:center; gap:6px; height:36px; min-height:36px; padding:0 12px; border:1px solid var(--line); border-radius:999px; background:var(--paper); color:var(--ink); font-size:13px; font-weight:600; cursor:pointer; box-shadow:0 2px 8px #0f172a0d; }
+.copilot-toggle-btn:hover, .copilot-toggle-btn.active { border-color:var(--accent); background:var(--accent-soft); color:var(--accent-strong); }
+.copilot-toggle-btn .ai-ui-icon { width:16px; height:16px; }
+.copilot-drawer { position:fixed; z-index:26; top:0; inset-inline-end:0; bottom:0; width:400px; max-width:100vw; display:flex; flex-direction:column; background:var(--paper,#fff); border-inline-start:1px solid var(--line); box-shadow:-12px 0 36px #0f172a14; }
+.copilot-drawer[hidden] { display:none!important; }
+@media (min-width: 1280px) {
+ body.admin-view.copilot-open main { width:calc(100% - 272px - 400px); }
+ body.admin-view.copilot-open .workspace-account { inset-inline-end:420px; }
+}
+.copilot-header { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:14px 16px; border-bottom:1px solid var(--line); flex:none; }
+.copilot-title { display:flex; align-items:center; gap:10px; min-width:0; }
+.copilot-title strong { display:block; font-size:14px; line-height:1.3; }
+.copilot-title small { display:block; font-size:11.5px; color:var(--muted); }
+.copilot-header-actions { display:flex; align-items:center; gap:6px; flex:none; }
+.copilot-header-actions .small { min-height:30px; padding:4px 9px; font-size:12px; }
+.copilot-context-bar { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 16px; border-bottom:1px solid var(--line); background:var(--paper-soft,#f8faf9); font-size:12px; flex:none; }
+.copilot-messages { flex:1; min-height:0; overflow-y:auto; padding:16px; }
+.copilot-empty { display:grid; gap:14px; padding:8px 0; }
+.copilot-empty p { margin:0; font-size:13px; line-height:1.65; }
+.copilot-suggestions { margin-top:4px; gap:8px; }
+.copilot-suggestions button { min-height:42px; padding:10px 12px; font-size:12.5px; text-align:left; }
+.copilot-composer { flex:none; display:grid; gap:8px; margin:0 12px 12px; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--paper); }
+.copilot-composer textarea { min-height:58px; max-height:150px; border:0; padding:2px; background:transparent; font-size:13px; line-height:1.6; resize:vertical; }
+.copilot-composer textarea:focus { outline:none; }
+.copilot-composer:focus-within { border-color:var(--accent); }
+.copilot-tools { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.copilot-tools select { flex:1 1 105px; min-width:0; min-height:30px; padding:4px 8px; font-size:11.5px; border-radius:5px; }
+.copilot-tools button { min-height:30px; padding:4px 10px; font-size:12px; }
+.copilot-approval { padding:0; font-size:12px; }
+.copilot-approval fieldset { padding:8px; gap:6px 10px; }
+@media (max-width: 680px) {
+ .copilot-toggle-btn span { display:none; }
+ .copilot-toggle-btn { width:36px; padding:0; justify-content:center; border-radius:8px; }
+ .copilot-drawer { width:100vw; z-index:35; }
+}

@@ -32,14 +32,18 @@ type SEODefaults struct {
 }
 
 type siteSEOSettings struct {
-	Defaults       SEODefaults            `json:"defaults"`
-	LocaleDefaults map[string]SEODefaults `json:"locale_defaults,omitempty"`
-	Pages          map[string]PageSEO     `json:"pages"`
+	Defaults       SEODefaults               `json:"defaults"`
+	LocaleDefaults map[string]SEODefaults    `json:"locale_defaults,omitempty"`
+	Pages          map[string]PageSEO        `json:"pages"`
+	GEO            *SiteGEOSettings          `json:"geo,omitempty"`
+	LocaleGEO      map[string]SiteLocaleGEO  `json:"locale_geo,omitempty"`
 }
 
 type productSEOSettings struct {
-	Pages   map[string]PageSEO `json:"pages"`
-	Aliases []string           `json:"aliases,omitempty"`
+	Pages     map[string]PageSEO          `json:"pages"`
+	Aliases   []string                    `json:"aliases,omitempty"`
+	GEO       *ProductGEOSettings         `json:"geo,omitempty"`
+	LocaleGEO map[string]ProductLocaleGEO `json:"locale_geo,omitempty"`
 }
 
 type SEOInput struct {

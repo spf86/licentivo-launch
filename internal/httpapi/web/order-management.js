@@ -54,7 +54,7 @@ export async function mountOrderManagement(root,{api,time,money,canManage}){
   const widths=canManage?[4,22,18,14,8,6,6,10,12]:[27,22,17,10,7,7,10];
   find('[data-order-table]').innerHTML=`<div class="table-wrap"><table class="order-table"><colgroup>${widths.map(width=>`<col class="order-col-${width}">`).join('')}</colgroup><thead><tr>${canManage?'<th scope="col"><input type="checkbox" data-order-select-page aria-label="选择本页订单"></th>':''}${['产品与套餐 / 订单编号','客户','创建时间','金额','类型','环境','状态',...(canManage?['操作']:[])].map(label=>`<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows.length?rows.join(''):`<tr><td colspan="${canManage?9:7}">没有符合条件的订单，可调整搜索条件。</td></tr>`}</tbody></table></div>`;
   find('[data-order-count]').textContent=`共 ${page.total} 笔订单`;
-  find('[data-order-page]').textContent=page.total?`第 ${Math.floor(page.offset/page.limit)+1} / ${Math.ceil(page.total/page.limit)} 页`:'第 0 / 0 页';
+  find('[data-order-page]').textContent=`第 ${page.total?Math.floor(page.offset/page.limit)+1:1} / ${Math.max(1,Math.ceil(page.total/page.limit))} 页`;
   find('[data-order-command="prev"]').disabled=busy||page.offset===0;
   find('[data-order-command="next"]').disabled=busy||page.offset+page.limit>=page.total;
   selectionState();

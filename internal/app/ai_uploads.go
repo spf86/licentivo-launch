@@ -28,11 +28,12 @@ func aiUploadView(v storage.AIUpload) AIUploadView {
 }
 
 type aiTurn struct {
-	GrantStarted int64    `json:"grant_started,omitempty"`
-	AutoApprove  []string `json:"auto_approve,omitempty"`
-	Content      string   `json:"content"`
-	Files        []string `json:"files,omitempty"`
-	Plan         *AIPlan  `json:"plan,omitempty"`
+	GrantStarted int64        `json:"grant_started,omitempty"`
+	AutoApprove  []string     `json:"auto_approve,omitempty"`
+	Content      string       `json:"content"`
+	Files        []string     `json:"files,omitempty"`
+	Plan         *AIPlan      `json:"plan,omitempty"`
+	UIContext    *AIUIContext `json:"ui_context,omitempty"`
 }
 
 func (s *Service) SaveAIUpload(ctx context.Context, p Principal, name string, data []byte) (AIUploadView, error) {

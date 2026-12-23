@@ -154,6 +154,9 @@ func (s *Service) processExternalAuthorization(ctx context.Context) (bool, error
 		state = "manual_review"
 		code = "EXTERNAL_REVIEW_REQUIRED"
 	}
+	if state == "manual_review" {
+		s.commerce.failed(authorizationWorker)
+	}
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	err = s.db.WithContext(finish).Transaction(func(tx *gorm.DB) error {

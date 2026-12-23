@@ -10,7 +10,7 @@ export function mountRecordList(root,{api,path,initialPage,head,row,table,t,plac
  function paint(){
   rows.innerHTML=page.items.length?table(head,page.items.map(row)):`<p class="hint">${escape(emptyMessage)}</p>`;
   summary.textContent=label('list.total','共 {count} 项',{count:page.total});
-  pager.querySelector('span').textContent=label('list.page','第 {current} / {total} 页',{current:page.total?Math.floor(page.offset/page.limit)+1:0,total:Math.ceil(page.total/page.limit)});
+  pager.querySelector('span').textContent=label('list.page','第 {current} / {total} 页',{current:page.total?Math.floor(page.offset/page.limit)+1:1,total:Math.max(1,Math.ceil(page.total/page.limit))});
   root.querySelector('[data-record-command="previous"]').disabled=busy||page.offset===0;
   root.querySelector('[data-record-command="next"]').disabled=busy||page.offset+page.limit>=page.total;
   onTotal(page.total);

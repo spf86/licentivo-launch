@@ -111,21 +111,46 @@ func (l *loginThrottle) succeed(key string) {
 	delete(l.entries, key)
 }
 
-// evict drops stale entries, then the oldest one, so memory stays bounded.
+// evict drops stale entries first, then the oldest unblocked entry (falling back
+// to the oldest blocked entry only if every slot is actively locked out).
 func (l *loginThrottle) evict(at time.Time) {
-	oldestKey := ""
-	var oldest time.Time
+	oldestUnblockedKey, oldestBlockedKey := "", ""
+	var oldestUnblocked, oldestBlocked time.Time
 	for key, entry := range l.entries {
 		if l.stale(entry, at) {
 			delete(l.entries, key)
 			continue
 		}
-		if oldestKey == "" || entry.lastFailure.Before(oldest) {
-			oldestKey, oldest = key, entry.lastFailure
+		if entry.blockedUntil.After(at) {
+			if oldestBlockedKey == "" || entry.lastFailure.Before(oldestBlocked) {
+				oldestBlockedKey, oldestBlocked = key, entry.lastFailure
+			}
+			continue
+		}
+		if oldestUnblockedKey == "" || entry.lastFailure.Before(oldestUnblocked) {
+			oldestUnblockedKey, oldestUnblocked = key, entry.lastFailure
 		}
 	}
-	if len(l.entries) >= loginThrottleLimit && oldestKey != "" {
-		delete(l.entries, oldestKey)
+	if len(l.entries) >= loginThrottleLimit {
+		if oldestUnblockedKey != "" {
+			delete(l.entries, oldestUnblockedKey)
+		} else if oldestBlockedKey != "" {
+			delete(l.entries, oldestBlockedKey)
+		}
+	}
+}
+
+func (l *loginThrottle) sweep() {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	at := l.clock()
+	for key, entry := range l.entries {
+		if l.stale(entry, at) {
+			delete(l.entries, key)
+		}
 	}
 }
 

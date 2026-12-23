@@ -75,7 +75,7 @@ func (s *Service) SearchAdminOrders(ctx context.Context, p Principal, in AdminOr
 	if err := query().Count(&out.Total).Error; err != nil {
 		return out, ErrStorage
 	}
-	err := query().Select("o.id, o.product_id, p.name AS product_name, p.slug AS product_slug, o.plan_version_id, pl.name AS plan_name, pv.version AS plan_version, o.action, o.status, o.currency, o.amount_minor, o.purchased_periods AS purchase_periods, o.created_at, o.paid_at, o.environment, u.email AS customer_email, o.fulfillment_review").
+	err := query().Select("o.id, o.product_id, p.name AS product_name, p.slug AS product_slug, o.plan_version_id, COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(o.price_snapshot, '$.plan_name')),''), pl.name) AS plan_name, pv.version AS plan_version, o.action, o.status, o.currency, o.amount_minor, o.purchased_periods AS purchase_periods, o.created_at, o.paid_at, o.environment, u.email AS customer_email, o.fulfillment_review").
 		Order("o.created_at DESC, o.id DESC").Limit(in.Limit).Offset(in.Offset).Scan(&out.Items).Error
 	if err != nil {
 		return out, ErrStorage

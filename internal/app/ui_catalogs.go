@@ -1,22 +1,31 @@
 package app
 
+import "sync"
+
+var builtInUICache sync.Map
+
 // Fixed interface copy is bundled with the application. DeepL is reserved for
 // merchant-authored brand, product, plan, document, and policy content.
 func builtInUIStrings(locale string) map[string]string {
+	canonical := canonicalLocale(locale)
+	if cached, ok := builtInUICache.Load(canonical); ok {
+		return cached.(map[string]string)
+	}
 	values := make(map[string]string, len(siteUIStrings))
 	for key, value := range siteUIStrings {
 		values[key] = value
 	}
-	for key, value := range builtInUICatalogs[canonicalLocale(locale)] {
+	for key, value := range builtInUICatalogs[canonical] {
 		values[key] = value
 	}
-	for key, value := range registrationStrings(locale) {
+	for key, value := range registrationStrings(canonical) {
 		values[key] = value
 	}
-	for key, value := range reversalStrings(locale) {
+	for key, value := range reversalStrings(canonical) {
 		values[key] = value
 	}
-	return values
+	actual, _ := builtInUICache.LoadOrStore(canonical, values)
+	return actual.(map[string]string)
 }
 
 var builtInUICatalogs = map[string]map[string]string{

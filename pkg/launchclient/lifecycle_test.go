@@ -47,7 +47,7 @@ type lifecycleFixture struct {
 func newLifecycleFixture(t *testing.T) *lifecycleFixture {
 	t.Helper()
 	f := &lifecycleFixture{store: &MemoryStore{}, user: "account-a"}
-	a, e := NewApplication(Config{Origin: "https://merchant.example", ProductID: testProduct, Environment: "sandbox", Store: f.store, CacheDir: t.TempDir(), RuntimeFactory: func(c RuntimeConfig) (Runtime, error) {
+	a, e := NewApplication(Config{Origin: "https://merchant.example", ProductID: testProduct, Environment: "sandbox", Store: f.store, CacheDir: t.TempDir(), AccountStateDir: t.TempDir(), RuntimeFactory: func(c RuntimeConfig) (Runtime, error) {
 		r := &fakeRuntime{path: c.CachePath}
 		f.configs = append(f.configs, c)
 		f.runtimes = append(f.runtimes, r)

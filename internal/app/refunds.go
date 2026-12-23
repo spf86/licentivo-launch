@@ -158,16 +158,7 @@ func (s *Service) ApproveRefund(ctx context.Context, p Principal, id, reason str
 }
 
 func (s *Service) ProcessRefunds(ctx context.Context) error {
-	for i := 0; i < 10; i++ {
-		handled, err := s.processRefund(ctx)
-		if err != nil {
-			return err
-		}
-		if !handled {
-			return nil
-		}
-	}
-	return nil
+	return s.drainFinancialQueue(refundWorker, 10, s.processRefund)(ctx)
 }
 func (s *Service) processRefund(ctx context.Context) (bool, error) {
 	var r storage.Refund
@@ -190,6 +181,9 @@ func (s *Service) processRefund(ctx context.Context) (bool, error) {
 		return false, ErrStorage
 	}
 	finish := func(status string, review bool, external *string) error {
+		if (status == "unknown" || status == "failed") && ctx.Err() == nil {
+			s.commerce.failed(refundWorker)
+		}
 		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		changes := map[string]any{"status": status, "review_required": review, "next_check_at": now().Add(time.Duration(1<<min(r.Attempts, 10)) * time.Second), "lease_token": nil, "lease_until": nil}

@@ -25,7 +25,7 @@ import (
 	"licentivo-launch/internal/storage"
 )
 
-var version = "0.3.14-beta"
+var version = "0.3.15-beta"
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
@@ -152,7 +152,7 @@ func run(logger *slog.Logger) error {
 	if service != nil {
 		publicURLProvider = service.PublicURL
 	}
-	applicationHandler := httpapi.Handler(httpapi.Options{Version: version, Logger: logger, App: service, PublicURL: cfg.PublicURL, PublicURLProvider: publicURLProvider, TrustedProxies: cfg.TrustedProxies, Ready: func(ctx context.Context) error { return storage.Ready(ctx, db) }})
+	applicationHandler := httpapi.Handler(httpapi.Options{Version: version, Logger: logger, App: service, PublicURL: cfg.PublicURL, PublicURLProvider: publicURLProvider, SecureCookies: cfg.Environment == "production", TrustedProxies: cfg.TrustedProxies, Ready: func(ctx context.Context) error { return storage.Ready(ctx, db) }})
 	redirect := func(w http.ResponseWriter, r *http.Request, destination string) {
 		// Keep the redirect reversible because an administrator can change the
 		// selected protocol from System Settings while diagnosing a deployment.
@@ -177,7 +177,7 @@ func run(logger *slog.Logger) error {
 	newServer := func(address string, handler http.Handler) *http.Server {
 		return &http.Server{
 			Addr: address, Handler: handler,
-			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Minute, WriteTimeout: 15 * time.Minute,
+			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 60 * time.Second, WriteTimeout: 120 * time.Second,
 			IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10,
 		}
 	}

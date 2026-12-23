@@ -124,7 +124,7 @@ func (s *Service) orderView(ctx context.Context, o storage.Order) (OrderView, er
 		s.db.WithContext(ctx).Select("name").First(&plan, "id = ?", version.PlanID).Error != nil {
 		return OrderView{}, ErrStorage
 	}
-	v.ProductName, v.ProductSlug, v.PlanName, v.PlanVersion = product.Name, product.Slug, plan.Name, version.Version
+	v.ProductName, v.ProductSlug, v.PlanName, v.PlanVersion = product.Name, product.Slug, historicalPlanName(o.PriceSnapshot, plan.Name), version.Version
 	return v, nil
 }
 

@@ -121,6 +121,7 @@ func (s *Service) CreateOrder(ctx context.Context, p Principal, in CheckoutInput
 	if s.db.WithContext(ctx).First(&version, "id = ?", in.PlanVersionID).Error != nil || s.db.WithContext(ctx).First(&plan, "id = ?", version.PlanID).Error != nil {
 		return CheckoutView{}, ErrNotFound
 	}
+	versionMarketing(&plan, version)
 	if in.ProductID == "" || in.ProductID != version.ProductID {
 		return CheckoutView{}, problem(409, "PRODUCT_PLAN_MISMATCH", "产品与套餐不匹配，请从产品页面重新进入结账")
 	}
@@ -279,6 +280,7 @@ func (s *Service) CreateOrder(ctx context.Context, p Principal, in CheckoutInput
 		if tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&currentPlan, "id = ?", plan.ID).Error != nil || tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&currentPublication, "plan_id = ? AND environment = ? AND version_id = ? AND preview_only = false", plan.ID, in.Environment, version.ID).Error != nil {
 			return problem(409, "PLAN_NOT_FOR_SALE", "套餐发布状态已变化，请刷新")
 		}
+		versionMarketing(&currentPlan, version)
 		if in.Action == "renew" {
 			if !currentPlan.AllowRenewal {
 				return ErrForbidden

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"licentivo-launch/internal/config"
 	"licentivo-launch/internal/storage"
 )
@@ -19,7 +21,9 @@ import (
 func TestProductUploadRoundTrip(t *testing.T) {
 	configPath := os.Getenv("LAUNCH_E2E_CONFIG_FILE")
 	if configPath == "" {
-		t.Skip("set LAUNCH_E2E_CONFIG_FILE to run the rollback-only upload test")
+		s, _ := isolatedStorefront(t)
+		testProductUpload(t, s.db, s.config.PublicURL, s.config.MasterKey)
+		return
 	}
 	raw, err := os.ReadFile(configPath)
 	if err != nil {
@@ -38,6 +42,11 @@ func TestProductUploadRoundTrip(t *testing.T) {
 		t.Fatal("could not open the E2E database")
 	}
 	defer storage.Close(db)
+	testProductUpload(t, db, cfg.PublicURL, cfg.MasterKey)
+}
+
+func testProductUpload(t *testing.T, db *gorm.DB, publicURL string, masterKey []byte) {
+	t.Helper()
 	tx := db.Begin()
 	if tx.Error != nil {
 		t.Fatal("could not start the E2E transaction")
@@ -45,7 +54,7 @@ func TestProductUploadRoundTrip(t *testing.T) {
 	defer tx.Rollback()
 
 	uploadDir := t.TempDir()
-	service, err := New(context.Background(), tx, Config{PublicURL: cfg.PublicURL, MasterKey: cfg.MasterKey, UploadDir: uploadDir})
+	service, err := New(context.Background(), tx, Config{PublicURL: publicURL, MasterKey: masterKey, UploadDir: uploadDir})
 	if err != nil {
 		t.Fatal(err)
 	}

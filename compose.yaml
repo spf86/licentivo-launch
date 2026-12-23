@@ -1,6 +1,9 @@
 # Development deployment scaffold. Configure HTTPS before production.
 x-launch: &launch
-  build: .
+  build:
+    context: .
+    args:
+      VERSION: ${LAUNCH_VERSION:-}
   image: licentivo-launch:dev
   environment:
     LAUNCH_ENV: ${LAUNCH_ENV:-development}

@@ -335,13 +335,14 @@ func (s *Service) AIConversation(ctx context.Context, p Principal, id string) (m
 }
 
 type AIChatInput struct {
-	AutoApprove []string `json:"auto_approve,omitempty"`
-	Model       string   `json:"model"`
-	Files       []string `json:"files,omitempty"`
-	Planning    bool     `json:"planning,omitempty"`
-	Content     string   `json:"content"`
-	ProviderID  string   `json:"provider_id"`
-	RequestKey  string   `json:"request_key"`
+	AutoApprove []string     `json:"auto_approve,omitempty"`
+	Model       string       `json:"model"`
+	Files       []string     `json:"files,omitempty"`
+	Planning    bool         `json:"planning,omitempty"`
+	Content     string       `json:"content"`
+	ProviderID  string       `json:"provider_id"`
+	RequestKey  string       `json:"request_key"`
+	UIContext   *AIUIContext `json:"ui_context,omitempty"`
 }
 
 func aiRequestKey(owner, key string) string {
@@ -427,7 +428,7 @@ func (s *Service) SendAIMessage(ctx context.Context, p Principal, id string, in 
 		if in.Planning {
 			kind = "planning"
 		}
-		task = storage.AITask{ID: taskID, OwnerID: p.User.ID, ConversationID: id, ProviderID: pr.ID, Model: selected.Model, RequestKey: key, Kind: kind, Title: title, Input: marshal(aiTurn{Content: in.Content, Files: in.Files, AutoApprove: in.AutoApprove}), Result: marshal(map[string]any{}), Status: "queued", AvailableAt: now(), CreatedAt: now(), UpdatedAt: now()}
+		task = storage.AITask{ID: taskID, OwnerID: p.User.ID, ConversationID: id, ProviderID: pr.ID, Model: selected.Model, RequestKey: key, Kind: kind, Title: title, Input: marshal(aiTurn{Content: in.Content, Files: in.Files, AutoApprove: in.AutoApprove, UIContext: cleanAIUIContext(in.UIContext)}), Result: marshal(map[string]any{}), Status: "queued", AvailableAt: now(), CreatedAt: now(), UpdatedAt: now()}
 		if err := tx.Create(&task).Error; err != nil {
 			return err
 		}

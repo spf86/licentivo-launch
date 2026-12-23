@@ -2,9 +2,11 @@ package httpapi
 
 import (
 	"io"
+	"net/http"
+	"time"
+
 	"licentivo-launch/internal/ai"
 	"licentivo-launch/internal/app"
-	"net/http"
 )
 
 func (a *application) registerAI(mux *http.ServeMux) {
@@ -35,6 +37,7 @@ func (a *application) registerAI(mux *http.ServeMux) {
 		return a.service.RefreshAIModels(r.Context(), p, r.PathValue("id"))
 	})
 	register("POST /api/v1/admin/ai/uploads", 20, func(w http.ResponseWriter, r *http.Request, p app.Principal) (any, error) {
+		extendDeadlines(w, 3*time.Minute, 3*time.Minute)
 		r.Body = http.MaxBytesReader(w, r.Body, (9 << 20))
 		if err := r.ParseMultipartForm(1 << 20); err != nil {
 			return nil, app.ErrInvalid

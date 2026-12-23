@@ -12,6 +12,7 @@ export const ERROR_LANGUAGES = ["zh", "zh-TW", "en", "ja", "ko", "de", "fr", "es
 
 // Server codes that share a canonical customer-facing message.
 export const ERROR_ALIASES = {
+  AUTH_BUSY: "SERVICE_UNAVAILABLE",
   STORAGE_UNAVAILABLE: "SERVICE_UNAVAILABLE",
   DATABASE_REQUIRED: "SERVICE_UNAVAILABLE",
   SETUP_REQUIRED: "SERVICE_UNAVAILABLE",

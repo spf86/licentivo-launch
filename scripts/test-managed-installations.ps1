@@ -8,7 +8,8 @@ param(
 $ErrorActionPreference='Stop'
 $taskRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $taskPackages=[IO.Path]::GetFullPath($Packages)
-$taskOutput=if($Output){[IO.Path]::GetFullPath($Output)}else{Join-Path $taskRoot ('artifacts/integration-checks/managed-installs-'+[guid]::NewGuid().ToString('N'))}
+$taskArtifactsRoot=if($env:LAUNCH_ARTIFACTS_DIR){[IO.Path]::GetFullPath($env:LAUNCH_ARTIFACTS_DIR)}else{Join-Path $taskRoot '.artifacts'}
+$taskOutput=if($Output){[IO.Path]::GetFullPath($Output)}else{Join-Path $taskArtifactsRoot ('integration-checks/managed-installs-'+[guid]::NewGuid().ToString('N'))}
 if(-not $taskOutput.StartsWith($taskRoot+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){throw 'Evidence must be inside the workspace.'}
 if(Test-Path -LiteralPath $taskOutput){throw 'Choose a new evidence directory.'}
 $taskInventory=Get-Content -LiteralPath (Join-Path $taskPackages 'integration-packages.json') -Raw | ConvertFrom-Json

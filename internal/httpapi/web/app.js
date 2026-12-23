@@ -1,3 +1,4 @@
+import {themeControlHTML,syncThemeControls,cycleColorMode,setColorPreference} from "/assets/theme.js";
 import {paymentNames,icon,paymentSettingsPanel,mailSettingsPanel,initializeMailForm,settingsSections,settingsWorkspace,workspaceAccountMenu,installAccountMenuInteractions} from "/assets/workspace.js";
 import {publishedArticles} from '/assets/document-content.js';
 import {renderDocumentReader,installDocumentReading} from '/assets/document-reader.js';
@@ -10,30 +11,31 @@ import {deviceTitle,deviceDetails,activeConnectionCount} from "/assets/device-de
 import {operationID} from "/assets/operation-id.js";
 import {mountOrderManagement,orderStatusBadge} from "/assets/order-management.js";
 import {mountRecordList} from "/assets/record-list.js";
-import {pathLocale,routeParts,checkoutPath,storefrontURL,updatePublicLinks,migratePublicHash,changePublicLanguage} from "/assets/public-routing.js";
+import {pathLocale,routeParts,checkoutPath,storefrontURL,updatePublicLinks,updatePublicLinksIn,migratePublicHash,changePublicLanguage} from "/assets/public-routing.js";
 import {interfaceLanguages,interfaceLanguage,prepareInterfaceLocale,interfaceText,applyInterfaceLocale} from "/assets/interface-locale.js";
 import {downloadPlatforms,formatBytes,formatUploadProgress,planPurchaseOptions,enabledPurchaseOptions,validProductScreenshots,renderProductDirectory,renderProductLanding,renderCheckoutAccount,renderCheckoutPage} from "/assets/storefront.js";
 "use strict";
-let adminTranslator=null;
+let adminTranslator=null,adminNodeTranslator=null;
 async function ensureAdminTranslator(){
  if(adminTranslator||!state.locale||state.locale==="zh-CN")return adminTranslator;
- ({translateAdmin:adminTranslator}=await import("/assets/admin-i18n.js"));
+ ({translateAdmin:adminTranslator,translateAdminNodes:adminNodeTranslator}=await import("/assets/admin-i18n.js"));
  return adminTranslator;
 }
 const main=document.getElementById("main");
 const knownLocales=[...interfaceLanguages.map(item=>item.code),'ko','ru'];
 const preferredLocale=()=>{const requested=new URLSearchParams(location.search).get('ui_locale');if(knownLocales.includes(requested))return requested;if(pathLocale())return pathLocale();const saved=localStorage.getItem("launch_locale");if(knownLocales.includes(saved))return saved;for(const value of navigator.languages||[navigator.language]){const lower=String(value||"").toLowerCase();const match=knownLocales.find(code=>lower===code.toLowerCase()||lower.split("-")[0]===code.toLowerCase().split("-")[0]);if(match)return match}return "zh-CN"};
 const state={site:null,user:null,admin:null,licenseContext:null,licenseCatalogSyncedAt:0,licenseCatalogSyncError:"",linkToken:null,linkAction:null,locale:preferredLocale()};
-await prepareInterfaceLocale(state.locale);
+const initialLocaleReady=prepareInterfaceLocale(state.locale).catch(()=>{});
 Object.assign(state,{paymentEnvironment:"sandbox",paymentProvider:null,paymentConnections:null,dirtyForm:false,selectedPeriods:0,screenshotIndex:0,currentProductSite:null,checkoutSite:null});
 const formBaselines=new WeakMap(),editedForms=new WeakSet();
+function captureFormBaseline(form,saved=false){
+ if(!form||!form.isConnected)return;
+ if(form.dataset.form==="product"&&form.dataset.saving)return;
+ if(saved)editedForms.delete(form);
+ if(saved||!editedForms.has(form)||!formBaselines.has(form))formBaselines.set(form,formFingerprint(form));
+}
 function captureFormBaselines(saved=false){
- for(const form of main.querySelectorAll('form[data-form]')){
-  // Product saves span several HTTP calls. A successful subrequest is not a completed edit.
-  if(form.dataset.form==="product"&&form.dataset.saving)continue;
-  if(saved)editedForms.delete(form);
-  if(saved||!editedForms.has(form)||!formBaselines.has(form))formBaselines.set(form,formFingerprint(form));
- }
+ for(const form of main.querySelectorAll('form[data-form]'))captureFormBaseline(form,saved);
 }
 function refreshDirtyState(){
  state.dirtyForm=[...main.querySelectorAll('form[data-form]')].some(form=>editedForms.has(form)&&formBaselines.has(form)&&formFingerprint(form)!==formBaselines.get(form));
@@ -46,7 +48,35 @@ const t=(key,fallback)=>interfaceText(fallback,state.locale,state.site?.ui?.[key
 const themes=[["forest","森林绿"],["ocean","海洋蓝"],["indigo","靛青"],["amber","暖棕"],["rose","玫瑰"],["graphite","石墨"],["teal","青绿"],["violet","紫罗兰"]];
 const esc=value=>String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const cookie=name=>document.cookie.split("; ").find(v=>v.startsWith(name+"="))?.slice(name.length+1)||"";
-const toast=message=>{const el=document.getElementById("toast");el.textContent=message;el.classList.add("visible");setTimeout(()=>el.classList.remove("visible"),4000)};
+let toastTimer=0;
+const toast=(message,tone="")=>{
+ const el=document.getElementById("toast");if(!el)return;
+ clearTimeout(toastTimer);
+ el.textContent=message;
+ el.dataset.tone=tone;
+ el.classList.add("visible");
+ toastTimer=setTimeout(()=>el.classList.remove("visible"),tone==="error"?6000:4200);
+};
+function confirmAction({title,message,submitLabel,danger=false}){
+ return new Promise(resolve=>{
+  let dialog=document.getElementById("app-confirm-dialog");
+  if(!dialog){
+   dialog=document.createElement("dialog");
+   dialog.id="app-confirm-dialog";
+   dialog.className="action-dialog";
+   document.body.appendChild(dialog);
+  }
+  dialog.innerHTML=`<div class="section-head"><h2>${esc(title)}</h2></div><p class="hint">${esc(message)}</p><div class="actions"><button type="button" data-confirm-yes class="${danger?"danger":""}">${esc(submitLabel)}</button><button type="button" class="secondary" data-confirm-no>${esc(t("common.cancel","取消"))}</button></div>`;
+  adminTranslator?.(dialog,state.locale);
+  const done=result=>{if(dialog.open)dialog.close();resolve(result)};
+  dialog.querySelector("[data-confirm-yes]").addEventListener("click",()=>done(true),{once:true});
+  dialog.querySelector("[data-confirm-no]").addEventListener("click",()=>done(false),{once:true});
+  dialog.addEventListener("cancel",event=>{event.preventDefault();done(false)},{once:true});
+  dialog.showModal();
+  dialog.querySelector("[data-confirm-no]").focus();
+ });
+}
+window.addEventListener("launch:colorschemechange",()=>syncThemeControls(document,t));
 const databaseBanner=document.getElementById("database-banner");
 let databaseAvailable=true,databaseCheckInFlight=false,lastDatabaseCheckAt=0;
 async function checkDatabaseConnection(force=false){
@@ -80,7 +110,7 @@ const navigate=path=>{
 };
 function confirmDiscardChanges(){
  if(productEditorForm?.dataset.saving)return false;
- if(refreshDirtyState()&&!window.confirm('当前修改尚未保存，确定离开并放弃修改吗？'))return false;
+ if(refreshDirtyState()&&!window.confirm(t('form.discard_confirm','当前修改尚未保存，确定离开并放弃修改吗？')))return false;
  markFormsSaved();return true;
 }
 document.querySelector('.skip').addEventListener('click',event=>{event.preventDefault();main.focus();main.scrollIntoView({block:'start'})});
@@ -180,9 +210,10 @@ async function uploadAPI(path,body,onProgress){
 }
 async function refresh(){
  const previousUser=state.user?.id;
+ await initialLocaleReady;
  const [site,me]=await Promise.all([siteFor(),api("/me").catch(()=>null)]);
  state.site=site;
-	if(!interfaceLanguage(state.locale))state.locale=state.site.locale||state.locale;
+	if(!knownLocales.includes(state.locale)&&!interfaceLanguage(state.locale))state.locale=state.site.locale||state.locale;
 	await prepareInterfaceLocale(state.locale);applyInterfaceLocale(state.locale);localStorage.setItem("launch_locale",state.locale);
 	state.site.supported_locales=[...interfaceLanguages,...(state.site.supported_locales||[]).filter(item=>!interfaceLanguages.some(language=>language.code===item.code))];
  state.user=me?.user||null;
@@ -224,7 +255,7 @@ function empty(title,message){return `<div class="empty"><h2>${esc(title)}</h2><
 function brandHeroMark(brand){return brand.logo_data_url?`<img src="${esc(brand.logo_data_url)}" alt="">`:esc((brand.name||"L").slice(0,1).toUpperCase())}
 function nav(){
  const user=state.user,locales=state.site.supported_locales||[],page=routeParts()[0]||'home';
- document.getElementById('nav').innerHTML=`<a href="#/home" ${['home','product','download','docs'].includes(page)?'aria-current="page"':''}>${esc(t('nav.products','产品'))}</a>${user?`<a href="#/account" ${page==='account'?'aria-current="page"':''}>${esc(t('nav.account','我的账号'))}</a>${user.role!=='customer'?`<a href="#/admin">${esc(t('nav.admin','管理后台'))}</a>`:''}<button class="text-link" data-action="logout">${esc(t('nav.logout','退出'))}</button>`:`<a href="#/login">${esc(t('nav.login','登录'))}</a><a class="button small" href="#/register">${esc(t('nav.register','创建账号'))}</a>`}<label class="language-picker"><span>${esc(t('language.label','语言'))}</span><select data-language aria-label="${esc(t('language.label','语言'))}">${locales.map(v=>`<option value="${esc(v.code)}" ${v.code===state.locale?'selected':''}>${esc(v.name)}</option>`).join('')}</select></label>`;
+ document.getElementById('nav').innerHTML=`<a href="#/home" ${['home','product','download','docs'].includes(page)?'aria-current="page"':''}>${esc(t('nav.products','产品'))}</a>${user?`<a href="#/account" ${page==='account'?'aria-current="page"':''}>${esc(t('nav.account','我的账号'))}</a>${user.role!=='customer'?`<a href="#/admin">${esc(t('nav.admin','管理后台'))}</a>`:''}<button class="text-link" data-action="logout">${esc(t('nav.logout','退出'))}</button>`:`<a href="#/login">${esc(t('nav.login','登录'))}</a><a class="button small" href="#/register">${esc(t('nav.register','创建账号'))}</a>`}<label class="language-picker"><span>${esc(t('language.label','语言'))}</span><select data-language aria-label="${esc(t('language.label','语言'))}">${locales.map(v=>`<option value="${esc(v.code)}" ${v.code===state.locale?'selected':''}>${esc(v.name)}</option>`).join('')}</select></label>${themeControlHTML(t)}`;
  updateDocumentNavigation();
 }
 function storefrontHelpers(){
@@ -242,7 +273,7 @@ async function downloadPage(slug){
  const downloads=product.downloads?.length?product.downloads:(content.download_url?[{platform:"universal",source:"external",version:content.version,url:content.download_url}]:[]);
  if(!downloads.length){main.innerHTML=empty(t("download.none","暂未提供下载"),t("download.none_body","请稍后再来查看当前产品版本。"));return}
  const label=platform=>downloadPlatforms.find(item=>item.key===platform)?.label||t("download.all_platforms","通用版本");
- main.innerHTML=`<section class="download-page"><p class="eyebrow">${esc(t("section.download","下载"))}</p><h1>${esc(product.name)}</h1><p>${esc(content.summary||"")}</p>${content.requirements?`<div class="notice"><strong>${esc(t("product.requirements","通用系统要求"))}</strong><br>${prose(content.requirements)}</div>`:""}<div class="download-grid">${downloads.map(item=>{const requirements=content.platform_requirements?.[item.platform]||"";return `<article class="card download-card"><div><p class="eyebrow">${esc(label(item.platform))}</p><h2>${esc(item.version||content.version||t("download.current","当前版本"))}</h2>${item.file_name?`<p>${esc(item.file_name)}</p>`:"<p>使用外部软件下载地址</p>"}<dl class="download-facts">${item.size_bytes?`<div><dt>${esc(t("download.file_size","文件大小"))}</dt><dd>${esc(formatBytes(item.size_bytes))}</dd></div>`:""}${item.sha256?`<div><dt>${esc(t("download.checksum","SHA-256 校验值"))}</dt><dd><code>${esc(item.sha256)}</code></dd></div>`:""}${requirements?`<div><dt>${esc(t("product.requirements","系统要求"))}</dt><dd>${prose(requirements)}</dd></div>`:""}</dl></div><a class="button" href="${esc(item.url)}" rel="noopener noreferrer">${esc(t("common.download","下载"))} ${esc(label(item.platform))}</a></article>`}).join("")}</div>${productDocsStart(product)?`<div class="download-help-link"><div><strong>${esc(t("docs.need_help","需要安装帮助？"))}</strong><p>${esc(t("docs.custom_help_body","查看该产品的使用指南与帮助文章。"))}</p></div><a class="button secondary" href="#/docs/${encodeURIComponent(product.slug)}/${encodeURIComponent(productDocsStart(product))}">${esc(t("nav.docs","产品文档"))}</a></div>`:""}<p><a href="#/product/${encodeURIComponent(product.slug)}">${esc(t("common.back_product","返回产品介绍"))}</a></p></section>`;
+ main.innerHTML=`<section class="download-page"><p class="eyebrow">${esc(t("section.download","下载"))}</p><h1>${esc(product.name)}</h1><p>${esc(content.summary||"")}</p>${content.requirements?`<div class="notice"><strong>${esc(t("product.requirements","通用系统要求"))}</strong><br>${prose(content.requirements)}</div>`:""}<div class="download-grid">${downloads.map(item=>{const requirements=content.platform_requirements?.[item.platform]||"";return `<article class="card download-card"><div><p class="eyebrow">${esc(label(item.platform))}</p><h2>${esc(item.version||content.version||t("download.current","当前版本"))}</h2>${item.file_name?`<p>${esc(item.file_name)}</p>`:`<p>${esc(t("download.external_url","使用外部软件下载地址"))}</p>`}<dl class="download-facts">${item.size_bytes?`<div><dt>${esc(t("download.file_size","文件大小"))}</dt><dd>${esc(formatBytes(item.size_bytes))}</dd></div>`:""}${item.sha256?`<div><dt>${esc(t("download.checksum","SHA-256 校验值"))}</dt><dd><code>${esc(item.sha256)}</code></dd></div>`:""}${requirements?`<div><dt>${esc(t("product.requirements","系统要求"))}</dt><dd>${prose(requirements)}</dd></div>`:""}</dl></div><a class="button" href="${esc(item.url)}" rel="noopener noreferrer">${esc(t("common.download","下载"))} ${esc(label(item.platform))}</a></article>`}).join("")}</div>${productDocsStart(product)?`<div class="download-help-link"><div><strong>${esc(t("docs.need_help","需要安装帮助？"))}</strong><p>${esc(t("docs.custom_help_body","查看该产品的使用指南与帮助文章。"))}</p></div><a class="button secondary" href="#/docs/${encodeURIComponent(product.slug)}/${encodeURIComponent(productDocsStart(product))}">${esc(t("nav.docs","产品文档"))}</a></div>`:""}<p><a href="#/product/${encodeURIComponent(product.slug)}">${esc(t("common.back_product","返回产品介绍"))}</a></p></section>`;
 }
 function productRequirementDocument(content){
  const platformItems=Object.entries(content.platform_requirements||{}).filter(([,value])=>String(value||"").trim());
@@ -268,7 +299,7 @@ async function storePolicyPage(key){
 async function docsPage(slug,requested=""){
  const site=await siteFor(slug),product=site.product;
  if(!product){main.innerHTML=empty(t("docs.not_found","没有找到产品文档"),t("docs.not_found_body","请返回产品目录选择其他产品。"));return}
- main.innerHTML=renderDocumentReader(site,product,requested,state.locale);
+ main.innerHTML=renderDocumentReader(site,product,requested,state.locale,t);
 }
 
 function authPage(kind){
@@ -282,7 +313,7 @@ function setup(){
  main.innerHTML=empty("Server configuration required","Configure MySQL and the instance master key, then restart Launch. The initial administrator is created automatically before the server starts.");
 }
 function initialPasswordChange(){
- main.innerHTML=`<section class="panel"><p class="eyebrow">Complete installation</p><h1>Change the initial password</h1><p>Choose your own password to unlock administration.</p><p>${esc(state.user.email)}</p><form data-form="initial-password">${field("Current password","current_password","","password","required autocomplete=current-password maxlength=128")}${field("New password","new_password","","password","required minlength=12 maxlength=128 autocomplete=new-password")}${field("Confirm new password","confirm_password","","password","required minlength=12 maxlength=128 autocomplete=new-password")}${formError}<button>Save password and sign in again</button></form></section>`;
+ main.innerHTML=`<section class="panel"><p class="eyebrow">${esc(t("auth.complete_setup","完成初始化"))}</p><h1>${esc(t("auth.change_initial_password","修改初始密码"))}</h1><p class="hint">${esc(t("auth.change_initial_body","请设置新的管理员密码以进入管理后台（12–128 个字符）。"))}</p><p><strong>${esc(state.user.email)}</strong></p><form data-form="initial-password">${field(t("account.current_password","当前密码"),"current_password","","password","required autocomplete=current-password maxlength=128")}${field(t("account.new_password","新密码"),"new_password","","password","required minlength=12 maxlength=128 autocomplete=new-password")}${field(t("account.confirm_password","确认新密码"),"confirm_password","","password","required minlength=12 maxlength=128 autocomplete=new-password")}${formError}<button>${esc(t("account.save_relogin","保存并重新登录"))}</button></form></section>`;
 }
 function emailLink(){
  const reset=state.linkAction==="reset";
@@ -332,7 +363,7 @@ function adminNavigation(tab){
  const tools=['integration','integration-ai','readiness','operations','translations','audit'].filter(id=>allowed.includes(id));
  const requestedSetting=routeParts()[2]==='customlicensing'?'licensing':routeParts()[2],setting=settingsSections[requestedSetting]?requestedSetting:'payments';
  const settings=allowed.includes('settings')?`<details class="nav-section nav-settings" ${tab==='settings'?'open':''}><summary class="${tab==='settings'?'active':''}">${icon('settings')}<span>系统设置</span>${icon('chevron-down')}</summary><nav class="nav-submenu" aria-label="设置分类">${Object.entries(settingsSections).map(([key,label])=>`<a href="#/admin/settings/${key}" ${tab==='settings'&&key===setting?'class="active" aria-current="page"':''}>${label}</a>`).join('')}</nav></details>`:'';
- return `<aside class="sidebar" aria-label="后台导航"><a class="workspace-brand" href="#/admin/overview"><span class="mark" aria-hidden="true">L</span><span>Licentivo Launch</span></a><nav class="sidebar-links">${aiNav}<div class="nav-group">${['overview','sales','product','documents','plans','orders','refunds','users'].map(link).join('')}</div><div class="nav-group">${settings}${tools.length?`<details class="nav-section nav-tools" ${tools.includes(tab)?'open':''}><summary class="${tools.includes(tab)?'active':''}">${icon('sliders')}<span>运营工具</span>${icon('chevron-down')}</summary><nav class="nav-submenu" aria-label="运营工具">${tools.map(link).join('')}</nav></details>`:''}</div></nav></aside><div class="mobile-workspace-bar"><a class="workspace-brand" href="#/admin/overview">Licentivo Launch</a><label>管理页面<select data-admin-section aria-label="选择后台页面">${Object.entries(names).filter(([id])=>allowed.includes(id)).map(([id,name])=>`<option value="${id}" ${id===tab?'selected':''}>${name}</option>`).join('')}</select></label></div>`;
+ return `<aside class="sidebar" aria-label="后台导航"><a class="workspace-brand" href="#/admin/overview"><span class="mark" aria-hidden="true">L</span><span>Licentivo Launch</span></a><nav class="sidebar-links">${aiNav}<div class="nav-group">${['overview','sales','product','documents','plans','orders','refunds','users'].map(link).join('')}</div><div class="nav-group">${settings}${tools.length?`<details class="nav-section nav-tools" ${tools.includes(tab)?'open':''}><summary class="${tools.includes(tab)?'active':''}">${icon('sliders')}<span>运营工具</span>${icon('chevron-down')}</summary><nav class="nav-submenu" aria-label="运营工具">${tools.map(link).join('')}</nav></details>`:''}</div></nav></aside><div class="mobile-workspace-bar"><a class="workspace-brand" href="#/admin/overview">Licentivo Launch</a><label>管理页面<select data-admin-section aria-label="选择后台页面">${Object.entries(names).filter(([id])=>allowed.includes(id)).map(([id,name])=>`<option value="${id}" ${id===tab?'selected':''}>${name}</option>`).join('')}</select></label>${themeControlHTML(t)}</div>`;
 }
 async function readinessView(content){
  const report=await api("/admin/readiness");
@@ -340,6 +371,15 @@ async function readinessView(content){
  const actions={mysql:"重新检测",mail:"发送真实测试邮件",licentivo:"检查读写权限",deepl:"检查额度接口",payments:"检查支付账号"};
  const rows=report.checks.map(check=>`<article class="card health-card ${esc(check.status)}"><div class="section-head"><div><p class="eyebrow">${esc(check.key)}</p><h2>${esc(check.label)}</h2></div><span class="pill ${check.status==="ready"?"":check.status==="warning"?"orange":"red"}">${esc(label[check.status]||check.status)}</span></div><p>${esc(check.detail)}</p><p class="hint">${check.checked_at?`最近检测：${time(check.checked_at)}`:"尚无成功检测记录"}</p><div class="actions">${actions[check.key]&&state.user.role==="admin"?`<button class="small secondary" data-action="run-readiness-check" data-key="${esc(check.key)}">${esc(actions[check.key])}</button>`:""}${check.target?`<a href="${esc(readinessTarget(check))}">打开相关设置</a>`:""}</div></article>`).join("");
  content.innerHTML=`<div class="section-head"><div><p class="eyebrow">Preflight</p><h1>上线检查</h1><p class="hint">检测结果来自真实数据库心跳、外部 API、Webhook 事件、备份记录和后台任务心跳。</p></div><span class="pill ${report.ready_count===report.total?"":"orange"}">${report.ready_count} / ${report.total} 正常</span></div><div class="notice">支付 Webhook 只有在收到并验证过渠道测试事件后才会显示正常；仅保存密钥不会被视为通过。邮件检测会真实发送一封邮件到当前管理员邮箱。</div><div class="health-grid">${rows}</div>`;
+ if(report.workers?.length){
+  const states={idle:"正常",running:"执行中",paused:"恢复核对中",failed:"本轮失败",stalled:"心跳超时",stopped:"已停止",starting:"启动中"};
+  const workers=report.workers.map(worker=>{
+   const tone=["stopped","stalled","failed"].includes(worker.state)?"red":worker.review||worker.state==="paused"?"orange":"";
+   return `<tr><th scope="row">${esc(worker.label)}</th><td><span class="pill ${tone}">${esc(states[worker.state]||worker.state)}</span></td><td>${esc(worker.queued)}</td><td>${esc(worker.review)}</td><td>${esc(worker.failures)}</td><td>${worker.heartbeat?esc(time(worker.heartbeat)):"—"}</td></tr>`;
+  }).join("");
+  const expanded=report.checks.some(check=>check.key==="workers"&&check.status!=="ready");
+  content.querySelector(".health-grid").insertAdjacentHTML("beforebegin",`<details class="settings-group card" ${expanded?"open":""}><summary>后台任务明细</summary><div class="settings-group-body"><p class="hint">队列统计来自数据库，支付对账只统计已到核对时间的记录。心跳和失败次数从本次服务启动开始记录。</p><div class="table-wrap"><table aria-label="后台任务明细"><thead><tr><th>任务</th><th>状态</th><th>队列中</th><th>待核对</th><th>失败次数</th><th>最近心跳</th></tr></thead><tbody>${workers}</tbody></table></div></div></details>`);
+ }
 }
 async function connectionsForPlans(force=false){
  let [connections,external]=await Promise.all([api("/admin/connections"),api("/admin/licensing/connections")]);
@@ -487,7 +527,7 @@ function productEditor(product={}){
  const el=document.getElementById("product-editor");
  releaseProductEditor();
  el.oncancel=event=>{event.preventDefault();closeProductEditor()};
- el.innerHTML=`<form data-form="product" class="plan-wizard product-wizard" data-step="0" novalidate><input type="hidden" name="id" value="${esc(p.id||"")}"><header class="plan-wizard-header"><div><div class="title-line"><h2 id="product-editor-title">${p.id?"修改软件产品":"创建软件产品"}</h2><span class="pill">${p.id?"编辑":"新建"}</span>${p.id?`<a class="text-link" href="#/admin/product/seo/${esc(p.id)}">搜索优化</a>`:""}</div><p>设置产品资料、界面截图、平台安装包与发布状态。</p></div><button type="button" class="dialog-close" data-action="close-product" aria-label="关闭">×</button></header><div class="plan-wizard-body"><nav class="plan-steps" aria-label="产品设置步骤">${nav}</nav><div class="plan-wizard-content"><section data-product-pane="0"><h3>基本信息</h3><p class="hint">填写客户在产品目录、介绍页和结账流程中看到的名称。</p>${field("产品名称","name",p.name,"text","required minlength=2 maxlength=160 autofocus")}${field("产品页面简称","slug",p.slug,"text","required pattern=[a-z0-9-]+ maxlength=80 placeholder=例如：test-editor")}${field("一句话介绍","summary",p.content.summary,"text","maxlength=500 placeholder=用一句话说明这个软件解决什么问题")}</section><section data-product-pane="1" hidden><h3>产品介绍</h3><p class="hint">介绍、界面截图和功能会显示在公开产品页；不同语言由系统设置中的 DeepL 自动处理。</p>${screenshotBox}${area("详细介绍","description",p.content.description,"maxlength=16000 rows=7")}${area("核心功能（每行一项）","features",p.content.features?.join("\n")||"","maxlength=6030 rows=7 placeholder=例如：跨设备同步")}${area("通用系统要求（可选）","requirements",p.content.requirements,"maxlength=4000 rows=4 placeholder=适用于全部平台的共同要求；各平台要求在后续步骤填写")}</section><section data-product-pane="2" hidden><h3>平台与安装包</h3><p class="hint">只启用实际提供的平台。每个平台分别填写系统要求、版本号、安装包、文件大小和校验值。</p>${legacy}<div class="platform-download-grid">${downloadPlatforms.map(platform=>productDownloadEditor(platform,p)).join("")}</div></section><section data-product-pane="3" hidden><h3>发布设置</h3><p class="hint">草稿只在后台可见；发布后客户可以访问介绍页，并下载已启用的平台版本。</p>${field("产品版本备注（可选）","version",p.content.version,"text","maxlength=80 placeholder=例如：2026 秋季版")}<label>展示状态<select name="status"><option value="draft" ${p.status==="draft"?"selected":""}>草稿</option><option value="published" ${p.status==="published"?"selected":""}>发布</option><option value="archived" ${p.status==="archived"?"selected":""}>下架</option></select></label><div class="notice">安装包会按平台单独保存。未启用的平台不会出现在客户下载页。</div></section></div></div><footer class="plan-wizard-footer"><div><span data-product-progress>基本信息 · 1 / 4</span>${uploadBar}${formError}</div><div class="actions"><button type="button" class="secondary" data-action="close-product">取消</button><button>保存产品</button></div></footer></form>`;
+ el.innerHTML=`<form data-form="product" class="plan-wizard product-wizard" data-step="0" novalidate><input type="hidden" name="id" value="${esc(p.id||"")}"><header class="plan-wizard-header"><div><div class="title-line"><h2 id="product-editor-title">${p.id?"修改软件产品":"创建软件产品"}</h2><span class="pill">${p.id?"编辑":"新建"}</span>${p.id?`<a class="text-link" href="#/admin/product/seo/${esc(p.id)}">SEO</a><a class="text-link" href="#/admin/product/geo/${esc(p.id)}">GEO</a>`:""}</div><p>设置产品资料、界面截图、平台安装包与发布状态。</p></div><button type="button" class="dialog-close" data-action="close-product" aria-label="关闭">×</button></header><div class="plan-wizard-body"><nav class="plan-steps" aria-label="产品设置步骤">${nav}</nav><div class="plan-wizard-content"><section data-product-pane="0"><h3>基本信息</h3><p class="hint">填写客户在产品目录、介绍页和结账流程中看到的名称。</p>${field("产品名称","name",p.name,"text","required minlength=2 maxlength=160 autofocus")}${field("产品页面简称","slug",p.slug,"text","required pattern=[a-z0-9-]+ maxlength=80 placeholder=例如：test-editor")}${field("一句话介绍","summary",p.content.summary,"text","maxlength=500 placeholder=用一句话说明这个软件解决什么问题")}</section><section data-product-pane="1" hidden><h3>产品介绍</h3><p class="hint">介绍、界面截图和功能会显示在公开产品页；不同语言由系统设置中的 DeepL 自动处理。</p>${screenshotBox}${area("详细介绍","description",p.content.description,"maxlength=16000 rows=7")}${area("核心功能（每行一项）","features",p.content.features?.join("\n")||"","maxlength=6030 rows=7 placeholder=例如：跨设备同步")}${area("通用系统要求（可选）","requirements",p.content.requirements,"maxlength=4000 rows=4 placeholder=适用于全部平台的共同要求；各平台要求在后续步骤填写")}</section><section data-product-pane="2" hidden><h3>平台与安装包</h3><p class="hint">只启用实际提供的平台。每个平台分别填写系统要求、版本号、安装包、文件大小和校验值。</p>${legacy}<div class="platform-download-grid">${downloadPlatforms.map(platform=>productDownloadEditor(platform,p)).join("")}</div></section><section data-product-pane="3" hidden><h3>发布设置</h3><p class="hint">草稿只在后台可见；发布后客户可以访问介绍页，并下载已启用的平台版本。</p>${field("产品版本备注（可选）","version",p.content.version,"text","maxlength=80 placeholder=例如：2026 秋季版")}<label>展示状态<select name="status"><option value="draft" ${p.status==="draft"?"selected":""}>草稿</option><option value="published" ${p.status==="published"?"selected":""}>发布</option><option value="archived" ${p.status==="archived"?"selected":""}>下架</option></select></label><div class="notice">安装包会按平台单独保存。未启用的平台不会出现在客户下载页。</div></section></div></div><footer class="plan-wizard-footer"><div><span data-product-progress>基本信息 · 1 / 4</span>${uploadBar}${formError}</div><div class="actions"><button type="button" class="secondary" data-action="close-product">取消</button><button>保存产品</button></div></footer></form>`;
  if(!el.open)el.showModal();
  const form=el.querySelector("form");form._documentImages=new Map();form._screenshots=validProductScreenshots(p).map(shot=>({id:operationID(),url:shot.url,alt:shot.alt,file:null,previewURL:""}));renderScreenshotEditorList(form);downloadPlatforms.forEach(platform=>updateProductDownloadFields(form,platform.key));showProductWizardStep(form,0);
  productEditorForm=form;
@@ -517,6 +557,7 @@ function stageDocumentImage(input){
  input.value="";textarea.focus();toast("图片已插入文档，保存产品时会自动上传");
 }
 document.addEventListener("change",async event=>{
+ if(event.target.matches("[data-color-preference]")){setColorPreference(event.target.value);return}
  if(event.target.matches('[data-settings-section]')){if(!confirmDiscardChanges()){event.target.value=routeParts()[2]||'payments';return}navigate('admin/settings/'+event.target.value)}
  if(event.target.matches("[data-admin-section]")){if(!confirmDiscardChanges()){event.target.value=event.target.querySelector('option[selected]')?.value||"overview";return}navigate("admin/"+event.target.value)}
  if(event.target.matches("[data-language]")){if(!confirmDiscardChanges()){event.target.value=state.locale;return}state.locale=event.target.value;await prepareInterfaceLocale(state.locale);if(document.body.classList.contains("admin-view"))await ensureAdminTranslator();localStorage.setItem("launch_locale",state.locale);applyInterfaceLocale(state.locale);if(changePublicLanguage(state.locale))return;await render()}
@@ -554,6 +595,7 @@ async function admin(tab="overview"){
  if(tab==="documents"){const {mountDocuments}=await import('/assets/documents.js');state.documentsCleanup=await mountDocuments(content,{api,uploadAPI,locale:state.locale,toast});return}
  if(tab==="sales"){const {mountSalesAnalytics}=await import('/assets/sales-analytics.js');await mountSalesAnalytics(content,{api,locale:state.locale,confirmDiscardChanges});return}
  if(tab==="product"&&routeParts()[2]==="seo"){const {mountSEOSettings}=await import('/assets/seo-settings.js');await mountSEOSettings(content,{api,locale:state.locale,productID:routeParts()[3],confirmDiscardChanges,onSaved:markFormSaved,toast});return}
+ if(tab==="product"&&routeParts()[2]==="geo"){const {mountGEOSettings}=await import('/assets/geo-settings.js');await mountGEOSettings(content,{api,locale:state.locale,productID:routeParts()[3],confirmDiscardChanges,onSaved:markFormSaved,toast});return}
  if(tab==="integration"){const {integrationWizard}=await import("/assets/integration.js");await integrationWizard(content,api);return}
  if(tab==="integration-ai"){const {integrationAssistant}=await import("/assets/integration-assistant.js");await integrationAssistant(content,api);return}
  if(["orders","refunds","operations"].includes(tab)){await commerceAdmin(content,tab);return}
@@ -562,12 +604,12 @@ async function admin(tab="overview"){
  if(tab==="overview"||tab==="settings"){
   const v=await api("/admin/dashboard");
   const readiness=v.readiness||[],readyCount=readiness.filter(item=>item.ready).length;
-  content.innerHTML=tab==="overview"?`<p class="eyebrow">Workspace</p><div class="section-head"><h1>经营概览</h1>${state.user.full_access?'<span class="pill">管理员 · 完整权限</span>':""}</div><div class="stats">${[["注册客户",v.users],["正式订单",v.orders],["待发送邮件",v.pending_mail],["需处理邮件",v.failed_mail]].map(([label,value])=>`<div class="stat"><p>${label}</p><strong>${value}</strong></div>`).join("")}</div><section class="card readiness"><div class="section-head"><div><h2>上线检查</h2><p class="hint">此处显示配置概览；请进入独立页面执行真实连接与运行状态检测。</p></div><div class="actions"><span class="pill ${readyCount===readiness.length?"":"orange"}">${readyCount} / ${readiness.length} 就绪</span><a class="button secondary" href="#/admin/readiness">运行上线检查</a></div></div><div class="readiness-grid">${readiness.map(item=>`<a class="readiness-item ${item.ready?"ready":""}" href="${esc(readinessTarget(item))}"><span class="readiness-icon" aria-hidden="true">${item.ready?"✓":"!"}</span><span><strong>${esc(item.label)}</strong><small>${esc(item.key==="mail"&&!v.mail_configured?"未启用（可选）":item.ready?"已配置":item.detail)}</small></span></a>`).join("")}</div></section><div class="card"><h2>管理产品与套餐</h2><p>每个软件产品拥有自己的介绍、下载页和销售套餐；客户会在首页选择对应产品。</p><div class="actions"><a class="button" href="#/admin/product">管理产品</a><a class="button secondary" href="#/admin/plans">管理套餐</a></div></div>`:`<h1 class="settings-title">系统设置</h1>`;if(tab==="settings")await settingsForms(content,v);return;
+  content.innerHTML=tab==="overview"?`<p class="eyebrow">工作台</p><div class="section-head"><h1>经营概览</h1>${state.user.full_access?'<span class="pill">管理员 · 完整权限</span>':""}</div><div class="stats">${[["注册客户",v.users],["正式订单",v.orders],["待发送邮件",v.pending_mail],["需处理邮件",v.failed_mail]].map(([label,value])=>`<div class="stat"><p>${label}</p><strong>${value}</strong></div>`).join("")}</div><section class="card readiness"><div class="section-head"><div><h2>上线检查</h2><p class="hint">此处显示配置概览；请进入独立页面执行真实连接与运行状态检测。</p></div><div class="actions"><span class="pill ${readyCount===readiness.length?"":"orange"}">${readyCount} / ${readiness.length} 就绪</span><a class="button secondary" href="#/admin/readiness">运行上线检查</a></div></div><div class="readiness-grid">${readiness.map(item=>`<a class="readiness-item ${item.ready?"ready":""}" href="${esc(readinessTarget(item))}"><span class="readiness-icon" aria-hidden="true">${item.ready?"✓":"!"}</span><span><strong>${esc(item.label)}</strong><small>${esc(item.key==="mail"&&!v.mail_configured?"未启用（可选）":item.ready?"已配置":item.detail)}</small></span></a>`).join("")}</div></section><div class="card"><h2>管理产品与套餐</h2><p>每个软件产品拥有自己的介绍、下载页和销售套餐；客户会在首页选择对应产品。</p><div class="actions"><a class="button" href="#/admin/product">管理产品</a><a class="button secondary" href="#/admin/plans">管理套餐</a></div></div>`:`<h1 class="settings-title">系统设置</h1>`;if(tab==="settings")await settingsForms(content,v);return;
  }
  if(tab==="product"){
 	const [catalog,translation]=await Promise.all([api("/admin/catalog"),api("/admin/translations")]);state.admin=catalog;const {brand,products}=state.admin;const sourceName=translation.supported_locales.find(v=>v.code===translation.source_locale)?.name||translation.source_locale;
   const statusName=value=>({draft:"草稿",published:"已发布",archived:"已下架"}[value]||value);
-  const productRows=products.map(p=>`<tr><td><strong>${esc(p.name)}</strong>${p.id===catalog.default_product_id?' <span class="pill">首页默认</span>':""}</td><td><code>${esc(p.slug)}</code></td><td>${esc(productVersionSummary(p))}</td><td><span class="pill ${p.status==="published"?"":"gray"}">${esc(statusName(p.status))}</span></td><td><div class="actions"><button class="small secondary" data-action="edit-product" data-id="${esc(p.id)}">编辑</button><a class="small text-link" href="#/admin/product/seo/${esc(p.id)}">SEO</a>${p.status==="published"&&p.id!==catalog.default_product_id?`<button class="small secondary" data-action="set-default-product" data-id="${esc(p.id)}">设为首页默认</button>`:""}${p.status==="published"?`<a href="#/product/${encodeURIComponent(p.slug)}">查看页面</a>`:""}</div></td></tr>`);
+  const productRows=products.map(p=>`<tr><td><strong>${esc(p.name)}</strong>${p.id===catalog.default_product_id?' <span class="pill">首页默认</span>':""}</td><td><code>${esc(p.slug)}</code></td><td>${esc(productVersionSummary(p))}</td><td><span class="pill ${p.status==="published"?"":"gray"}">${esc(statusName(p.status))}</span></td><td><div class="actions"><button class="small secondary" data-action="edit-product" data-id="${esc(p.id)}">编辑</button><a class="small text-link" href="#/admin/product/seo/${esc(p.id)}">SEO</a><a class="small text-link" href="#/admin/product/geo/${esc(p.id)}">GEO</a>${p.status==="published"&&p.id!==catalog.default_product_id?`<button class="small secondary" data-action="set-default-product" data-id="${esc(p.id)}">设为首页默认</button>`:""}${p.status==="published"?`<a href="#/product/${encodeURIComponent(p.slug)}">查看页面</a>`:""}</div></td></tr>`);
   content.innerHTML=`<div class="section-head"><div><h1>品牌与产品</h1><p class="hint">先管理软件产品；品牌资料可在下方按需展开修改。</p></div><button data-action="new-product">新建产品</button></div><div class="notice">当前内容原文：<strong>${esc(sourceName)}</strong>。你只需维护这一种语言；${translation.configured?"保存后 DeepL 会在后台自动更新另外九种译文。":"先到“系统设置”连接 DeepL，原文仍会正常保存。"} <a href="#/admin/settings/translation">打开翻译设置</a></div><section class="card section product-list-section"><div class="section-head"><div><h2>软件产品</h2><p class="hint">每个产品有独立的介绍、平台安装包、下载页和销售套餐。</p></div><span class="pill">${products.length} 个产品</span></div>${products.length?table(["产品","页面简称","平台版本","状态","操作"],productRows):empty("还没有产品","点击“添加软件产品”创建第一个软件产品。")}</section><details class="settings-group card section"><summary><span>品牌设置</span><span class="pill gray">按需修改</span></summary><div class="settings-group-body"><p class="hint">品牌名称、标语和支持邮箱会用于整个网站。</p><form data-form="brand">${field("品牌名称","name",brand.name,"text","required maxlength=160")}${field("简短标语","tagline",brand.tagline,"text","maxlength=240")}${area("品牌介绍","description",brand.description)}${field("支持邮箱","support_email",brand.support_email,"email")}${formError}<button>保存品牌</button></form></div></details><dialog id="product-editor" class="plan-editor-dialog" aria-labelledby="product-editor-title"></dialog>`;if(routeParts()[2]==="edit"){const product=products.find(p=>p.id===routeParts()[3]);if(product){productEditor(product);if(routeParts()[4])showProductWizardStep(content.querySelector("form[data-form=product]"),Number(routeParts()[4]))}}return;
  }
  if(tab==="plans"){
@@ -691,8 +733,39 @@ async function savePlanForm(form,values){
  await admin("plans");
 }
 
-let initialRender=true;
-async function render(){if(state.aiCleanup){state.aiCleanup();state.aiCleanup=null}if(state.documentsCleanup){try{await state.documentsCleanup();state.documentsCleanup=null}catch(error){toast(error.message);return}}if(migratePublicHash(state.locale))return;try{await renderPage()}finally{initialRender=false;updatePublicLinks(document,state.locale);adminTranslator?.(document,state.locale)}}
+let initialRender=true,copilotPromise=null;
+async function syncAdminCopilot(){
+ const isAdminRoute=state.user?.role==="admin"&&!state.user.password_change_required&&routeParts()[0]==="admin";
+ if(!isAdminRoute){state.copilot?.sync();return null}
+ if(!state.copilot){
+  copilotPromise??=import("/assets/ai-copilot.js").then(({createAdminCopilot})=>{
+   state.copilot=createAdminCopilot({api,getState:()=>({user:state.user,route:routeParts(),locale:state.locale}),onMutated:()=>render(),toast});
+   return state.copilot;
+  }).finally(()=>{copilotPromise=null});
+  await copilotPromise;
+ }
+ state.copilot?.sync();
+ return state.copilot;
+}
+async function render(){
+ const wasInitial=initialRender;
+ if(state.aiCleanup){state.aiCleanup();state.aiCleanup=null}
+ if(state.documentsCleanup){try{await state.documentsCleanup();state.documentsCleanup=null}catch(error){toast(error.message,"error");return}}
+ if(migratePublicHash(state.locale))return;
+ try{await renderPage()}finally{
+  initialRender=false;
+  updatePublicLinks(document,state.locale);
+  void syncAdminCopilot();
+  syncThemeControls(document,t);
+  adminTranslator?.(document,state.locale);
+  if(!pathLocale()){
+   const heading=main.querySelector("h1")?.textContent?.trim();
+   const brand=state.site?.brand?.name||"Licentivo Launch";
+   document.title=heading&&heading!==brand?`${heading} · ${brand}`:brand;
+  }
+  if(!wasInitial&&!document.activeElement?.closest("dialog[open]"))main.focus({preventScroll:true});
+ }
+}
 async function renderPage(){
 	clearInterval(state.poll);
  const preserveSSR=initialRender&&Boolean(pathLocale())&&!main.querySelector(":scope > .loading");
@@ -795,7 +868,7 @@ document.addEventListener("submit",async event=>{
    case "purchase-sync-retry":await api("/admin/authorizations/"+encodeURIComponent(values.task_id)+"/retry","POST",{reason:values.reason});toast("购买期限已安排重试同步");await admin("operations");break;
    case "identity-notification-retry":await api("/admin/identity-notifications/"+encodeURIComponent(values.task_id)+"/retry","POST",{reason:values.reason});toast("账号安全通知已安排重试");await admin("operations");break;
    case "user-status":await api("/admin/users/"+encodeURIComponent(values.user_id)+"/status","POST",{status:values.status,reason:values.reason});toast("账号状态已更新");document.getElementById("user-status-dialog")?.close();if(state.customerList?.connected)await state.customerList.reload();else await admin("users");break;
-   case "initial-password":if(values.new_password!==values.confirm_password)throw new Error("The new passwords do not match.");await api("/me/password","POST",{current_password:values.current_password,new_password:values.new_password});state.user=null;resetIntegrationDraft();toast("Password changed. Sign in with your new password.");navigate("login");break;
+   case "initial-password":if(values.new_password!==values.confirm_password)throw new Error(t("auth.password_mismatch","两次输入的新密码不一致。"));await api("/me/password","POST",{current_password:values.current_password,new_password:values.new_password});state.user=null;resetIntegrationDraft();toast(t("toast.password_changed","密码已修改，请重新登录"));navigate("login");break;
    case "login":await api("/auth/login","POST",{...values,kind:"website"});await refresh();navigate(state.returnTo||(state.user.role==="customer"?"account":"admin"));state.returnTo=null;break;
    case "register":await api("/auth/register","POST",values);toast(state.site.email_verification_required?t("toast.registration_sent","如信息有效，验证邮件会发送至该地址"):t("toast.registration_ready","注册已完成，请使用邮箱和密码登录"));navigate("login");break;
    case "forgot":await api("/auth/email","POST",{email:values.email,kind:"reset"});toast(t("toast.reset_sent","如账号有效，重置邮件会发送至该地址"));break;
@@ -834,9 +907,11 @@ document.addEventListener("submit",async event=>{
 document.addEventListener("click",async event=>{
  const target=event.target.closest("[data-action]");if(!target)return;target.disabled=true;
  try{switch(target.dataset.action){
+  case "cycle-color-mode":cycleColorMode();syncThemeControls(document,t);break;
+  case "toggle-ai-copilot":{if(state.user?.role!=="admin"||state.user.password_change_required||routeParts()[0]!=="admin")break;(await syncAdminCopilot())?.toggle();break;}
   case "logout":if(!confirmDiscardChanges())break;await api("/auth/logout","POST",{});state.user=null;resetIntegrationDraft();navigate("login");await render();break;
   case "resend-verification":await api("/auth/email","POST",{email:state.user.email,kind:"verify"});toast(t("toast.verification_resent","如信息有效，验证邮件会重新发送"));break;
-  case "revoke-session":await api("/me/sessions/"+target.dataset.id,"DELETE");toast(t("toast.session_closed","会话已退出"));await render();break;
+  case "revoke-session":if(!await confirmAction({title:t("account.logout_session","退出此会话"),message:t("account.logout_session_confirm","确定退出该登录会话吗？对应设备需重新登录。"),submitLabel:t("account.logout_session","退出此会话"),danger:true}))break;await api("/me/sessions/"+target.dataset.id,"DELETE");toast(t("toast.session_closed","会话已退出"));await render();break;
   case "refresh-license-catalog":await connectionsForPlans(true);await admin("plans");break;
   case "refresh-plan-license-catalog":await refreshPlanLicenseCatalog(target.closest("form"));break;
   case "new-product":productEditor();break;
@@ -854,7 +929,7 @@ document.addEventListener("click",async event=>{
    break;
   }
   case "select-screenshot":{if(state.currentProductSite?.product){state.screenshotIndex=Number(target.dataset.index)||0;const shots=validProductScreenshots(state.currentProductSite.product),shot=shots[state.screenshotIndex];const stage=main.querySelector("[data-showcase-stage-img]"),caption=main.querySelector("[data-showcase-caption]");if(shot&&stage){stage.src=shot.url;stage.alt=shot.alt||state.currentProductSite.product.name}if(shot&&caption)caption.textContent=shot.alt||state.currentProductSite.product.name;main.querySelectorAll(".showcase-thumb").forEach((btn,idx)=>{const active=idx===state.screenshotIndex;btn.classList.toggle("active",active);btn.setAttribute("aria-selected",String(active))})}break;}
-  case "select-billing-period":{state.selectedPeriods=Number(target.dataset.periods)||0;if(state.currentProductSite)main.innerHTML=renderProductLanding(state.currentProductSite,state,storefrontHelpers());break;}
+  case "select-billing-period":{const periods=Number(target.dataset.periods)||0;state.selectedPeriods=periods;if(state.currentProductSite){main.innerHTML=renderProductLanding(state.currentProductSite,state,storefrontHelpers());main.querySelector(`[data-action="select-billing-period"][data-periods="${periods}"]`)?.focus({preventScroll:true})}break;}
   case "checkout-auth-mode":{
    if(target.getAttribute("aria-selected")!=="true"){
     const form=target.closest('form[data-form="checkout"]');
@@ -871,11 +946,11 @@ document.addEventListener("click",async event=>{
   case "close-plan-versions":target.closest("dialog")?.close();break;
   case "view-plan-version":viewPlanVersion(target.dataset.version);break;
   case "close-plan-version-detail":target.closest("dialog")?.close();break;
-  case "rollback-plan-version":await api("/admin/plans/"+encodeURIComponent(target.dataset.plan)+"/rollback","POST",{version_id:target.dataset.version,environment:target.dataset.environment});toast(`已将${target.dataset.environment==="live"?"正式销售":"测试预览"}回滚到所选版本，旧订单保持不变`);document.getElementById("plan-versions-dialog")?.close();await admin("plans");break;
+  case "rollback-plan-version":{const isLive=target.dataset.environment==="live";if(!await confirmAction({title:isLive?"回滚正式销售版本":"回滚测试预览版本",message:isLive?"确认将正式环境销售版本切换到所选历史版本吗？新订单将按该版本计价与发放授权，已有订单不受影响。":"确认将测试预览环境切换到所选历史版本吗？",submitLabel:isLive?"回滚正式":"回滚测试",danger:isLive}))break;await api("/admin/plans/"+encodeURIComponent(target.dataset.plan)+"/rollback","POST",{version_id:target.dataset.version,environment:target.dataset.environment});toast(`已将${isLive?"正式销售":"测试预览"}回滚到所选版本，旧订单保持不变`);document.getElementById("plan-versions-dialog")?.close();await admin("plans");break;}
   case "close-plan":{const dialog=document.getElementById("plan-editor");dialog?.close();dialog?.replaceChildren();break;}
   case "plan-step":showPlanWizardStep(target.closest("form"),target.dataset.step);break;
-  case "publish-plan":await api("/admin/plans/"+target.dataset.id+"/publish","POST",{version_id:target.dataset.version,environment:"sandbox"});toast("测试预览已更新");await admin("plans");break;
-  case "archive-plan":await api("/admin/plans/"+target.dataset.id+"/archive","POST",{});toast("套餐已下架");await admin("plans");break;
+  case "publish-plan":if(!await confirmAction({title:"发布测试版",message:"确认将当前套餐版本发布到测试预览环境吗？",submitLabel:"发布测试版"}))break;await api("/admin/plans/"+target.dataset.id+"/publish","POST",{version_id:target.dataset.version,environment:"sandbox"});toast("测试预览已更新");await admin("plans");break;
+  case "archive-plan":if(!await confirmAction({title:"下架套餐",message:"确认下架此套餐吗？下架后新客户将无法购买，已购客户权益保持不变。",submitLabel:"确认下架",danger:true}))break;await api("/admin/plans/"+target.dataset.id+"/archive","POST",{});toast("套餐已下架");await admin("plans");break;
   case "open-user-status":{const dialog=document.getElementById("user-status-dialog");const disabling=target.dataset.nextStatus==="disabled";dialog.querySelector('[name="user_id"]').value=target.dataset.id;dialog.querySelector('[name="status"]').value=target.dataset.nextStatus;dialog.querySelector('[name="reason"]').value="";dialog.querySelector("[data-user-status-title]").textContent=disabling?"停用账号":"启用账号";dialog.querySelector("[data-user-status-message]").textContent=disabling?`将停用 ${target.dataset.email}，撤销其登录并同步暂停授权。`:`将恢复 ${target.dataset.email} 的登录权限；如有人工暂停授权，仍需在“授权任务”中恢复。`;dialog.querySelector("[data-user-status-submit]").textContent=disabling?"确认停用":"确认启用";dialog.showModal();break;}
   case "close-user-status":target.closest("dialog")?.close();break;
   case "open-refund-approve":{const dialog=document.getElementById("refund-approve-dialog");dialog.querySelector('[name="refund_id"]').value=target.dataset.id;dialog.querySelector('[name="reason"]').value="";dialog.querySelector("[data-refund-approve-message]").textContent=`客户 ${target.dataset.customer} 申请退还 ${target.dataset.amount}，产品为 ${target.dataset.product}。批准后系统将通过原支付渠道执行整笔退款，并更新该订单对应的购买记录。`;dialog.showModal();break;}
@@ -890,11 +965,16 @@ document.addEventListener("click",async event=>{
   case "begin-checkout":navigate(checkoutPath(target.dataset.product,target.dataset.version,target.dataset.periods));break;
   case "reconcile-order":await api("/orders/"+target.dataset.id+"/reconcile","POST",{});await orderPage(target.dataset.id);break;
   case "purchase-unavailable":toast(t("toast.preview_only","当前为测试预览，购买功能尚未开放"));break;
- }}catch(error){toast(error.message)}finally{target.disabled=false}
+ }}catch(error){toast(error.message,"error")}finally{target.disabled=false}
 });
+let suppressHashGuard=false;
 window.addEventListener("hashchange",event=>{
- if(productEditorForm?.isConnected&&!confirmDiscardChanges()){
-  history.replaceState(history.state,"",event.oldURL);return;
+ if(suppressHashGuard){suppressHashGuard=false;return}
+ if(!confirmDiscardChanges()){
+  suppressHashGuard=true;
+  history.replaceState(history.state,"",event.oldURL);
+  suppressHashGuard=false;
+  return;
  }
  render();
 });
@@ -1031,7 +1111,7 @@ async function orderPage(id){
  const order=await api("/orders/"+encodeURIComponent(id));
  const title=order.fulfillment==="active"?t("order.active","软件权益已开通"):order.status==="paid"?t("order.processing","已付款，授权处理中"):order.status==="refunded"?t("order.refunded","订单已退款"):order.status==="reversed"?t("order.reversed","订单已撤款"):t("order.waiting","等待付款确认");
  main.innerHTML=`<section class="panel wide"><p class="eyebrow">${esc(t("section.order","订单"))}</p><h1>${esc(title)}</h1><p>${esc(t("order.amount","订单金额"))}：<strong>${money(order)}</strong>${order.environment==="sandbox"?" · "+esc(t("order.test","测试订单")):""}</p><p class="hint">${esc(t("order.created","创建于"))} ${time(order.created_at)}${order.paid_at?" · "+esc(t("order.paid_at","收款于"))+" "+time(order.paid_at):""}</p><div class="notice">${esc(order.status==="reversed"?t("order.reversed_body","支付渠道已确认撤款，该订单对应的购买权益已移除。如有疑问，请联系商家核对。"):order.status==="paid"?(order.fulfillment==="active"?t("order.active_body","请在软件中登录同一账号，即可自动取得自己的授权。"):t("order.processing_body","商家已确认收款，授权任务会继续处理。无需再次付款。")):t("order.unpaid_body","若已经付款，请查询原订单结果，避免重复下单。"))}</div><div class="actions">${order.checkout_url&&order.status==="pending"?`<a class="button" href="${esc(order.checkout_url)}" rel="noopener noreferrer">${esc(t("order.continue","继续原订单付款"))}</a>`:""}<button class="secondary" data-action="reconcile-order" data-id="${esc(order.id)}">${esc(t("order.check","查询付款结果"))}</button><a href="#/account">${esc(t("common.back_account","返回账号中心"))}</a></div></section>`;
- if(order.status==="pending"||order.fulfillment==="pending_authorization"){state.poll=setInterval(async()=>{try{const latest=await api("/orders/"+encodeURIComponent(id));if(latest.status!==order.status||latest.fulfillment!==order.fulfillment)await orderPage(id)}catch{clearInterval(state.poll)}},5000)}
+ if(order.status==="pending"||order.fulfillment==="pending_authorization"){state.poll=setInterval(async()=>{if(document.visibilityState==="hidden")return;try{const latest=await api("/orders/"+encodeURIComponent(id));if(latest.status!==order.status||latest.fulfillment!==order.fulfillment)await orderPage(id)}catch{clearInterval(state.poll)}},5000)}
  const refunds=await api("/me/refunds");const refund=refunds.find(r=>r.order_id===id);
  if(refund){main.insertAdjacentHTML("beforeend",`<section class="panel wide"><h2>${esc(t("order.refund_progress","退款进度"))}</h2><span class="pill">${esc(refundStatus(refund))}</span><p>${money(refund)} · ${esc(refund.reason)}</p><p class="hint">${esc(t("common.requested_at","申请时间"))} ${time(refund.created_at)}${refund.completed_at?" · "+esc(t("common.confirmed_at","退款确认"))+" "+time(refund.completed_at):""}</p></section>`)}
  else if(order.status==="paid"){main.insertAdjacentHTML("beforeend",`<section class="panel wide"><h2>${esc(t("order.request_refund","申请整笔退款"))}</h2><p class="hint">${esc(t("order.refund_body","商家审核后按原支付渠道退款。申请不会立即停止权益；成功退款后按剩余已付覆盖重新计算。"))}</p><form data-form="refund-request"><input type="hidden" name="order_id" value="${esc(id)}">${area(t("order.refund_reason","退款原因"),"reason","","required minlength=2 maxlength=500")}${formError}<button class="secondary">${esc(t("order.submit_refund","提交退款申请"))}</button></form></section>`)}
@@ -1084,7 +1164,7 @@ async function devicesPage(product,environment){
  const v=await api(`/me/products/${encodeURIComponent(product)}/devices?environment=${encodeURIComponent(environment)}`);
  const operationStatus={pending:t("devices.waiting","正在等待处理"),running:t("devices.releasing","正在释放"),succeeded:t("devices.done","已释放"),manual_review:t("devices.review","需联系商家核实"),stale:t("devices.stale","原绑定已变化")};
  main.innerHTML=`<section class="section"><p class="eyebrow">${esc(t("section.devices","你的授权连接"))}</p><h1>${esc(t("devices.title","设备授权连接"))}</h1><p>${esc(t("devices.remaining","最近 30 天剩余 {0} 次自助释放。重试同一操作只占用一次额度。").replace("{0}",String(v.remaining)))}</p><p class="hint">${esc(t("devices.body","每条记录是一条授权连接：固定授权对应设备绑定，浮动授权对应运行实例。同一设备可有多条浮动连接，释放一条只影响该连接；已签发的离线许可仍受原期限约束。"))}</p>${v.devices.length?`<div class="grid two">${v.devices.map(d=>`<article class="card"><h2>${esc(deviceTitle(d,t("devices.unnamed","未命名设备")))}</h2>${deviceDetails(d,t)}<span class="pill">${esc(d.status==="active"?t("devices.active","使用中"):t("devices.released","已释放"))}</span><p class="hint">${esc(t("devices.last_seen","最近联机"))} ${time(d.last_seen_at)}${d.lease_expires_at?" · "+esc(t("devices.lease_end","连接授权截止"))+" "+time(d.lease_expires_at):""}</p>${d.status==="active"&&v.can_release&&!v.operations.some(o=>o.activation_id===d.id&&o.expected_generation===d.generation&&["pending","running"].includes(o.status))?`<form data-form="device-release"><input type="hidden" name="product_id" value="${esc(product)}"><input type="hidden" name="environment" value="${esc(environment)}"><input type="hidden" name="device_id" value="${esc(d.id)}"><input type="hidden" name="expected_generation" value="${esc(d.generation)}"><input type="hidden" name="idempotency_key" value="${operationID()}">${formError}<button class="secondary">${esc(t("devices.release","释放此授权连接"))}</button></form>`:""}</article>`).join("")}</div>`:empty(t("devices.none","还没有授权连接"),t("devices.none_body","在软件中登录并激活后，会显示对应的授权连接。"))}${v.operations.length?`<section class="card section"><h2>${esc(t("devices.recent","近期释放操作"))}</h2>${v.operations.map(o=>`<p>${esc(operationStatus[o.status]||o.status)}</p>`).join("")}</section>`:""}<p><a href="#/account">${esc(t("common.back_account","返回账号中心"))}</a></p></section>`;
- if(v.operations.some(o=>["pending","running"].includes(o.status)))state.deviceRefreshTimer=setTimeout(()=>{if(location.hash===devicePageHash)devicesPage(product,environment).catch(error=>toast(error.message));},3000);
+ if(v.operations.some(o=>["pending","running"].includes(o.status)))state.deviceRefreshTimer=setTimeout(()=>{if(location.hash!==devicePageHash)return;if(document.visibilityState==="hidden"){const resume=()=>{if(document.visibilityState==="visible"){document.removeEventListener("visibilitychange",resume);if(location.hash===devicePageHash)devicesPage(product,environment).catch(error=>toast(error.message,"error"))}};document.addEventListener("visibilitychange",resume);return}devicesPage(product,environment).catch(error=>toast(error.message,"error"));},3000);
 }
 
 function staffSettingsSection(staff){
@@ -1097,6 +1177,7 @@ function staffSettingsSection(staff){
 }
 async function settingsForms(content,dashboard){
  if(routeParts()[2]==="seo"&&state.user.role==="admin"){const {mountSEOSettings}=await import('/assets/seo-settings.js');content.insertAdjacentHTML("beforeend",settingsWorkspace({seo:"<div data-seo-settings></div>"},"seo"));await mountSEOSettings(content.querySelector("[data-seo-settings]"),{api,locale:state.locale,productID:undefined,confirmDiscardChanges,onSaved:markFormSaved,toast});return}
+ if(routeParts()[2]==="geo"&&state.user.role==="admin"){const {mountGEOSettings}=await import('/assets/geo-settings.js');content.insertAdjacentHTML("beforeend",settingsWorkspace({geo:"<div data-geo-settings></div>"},"geo"));await mountGEOSettings(content.querySelector("[data-geo-settings]"),{api,locale:state.locale,productID:undefined,confirmDiscardChanges,onSaved:markFormSaved,toast});return}
  if(state.user.role!=="admin"){content.insertAdjacentHTML("beforeend",`<div class="notice warning">只有管理员可以修改系统连接、密钥和网站人员。</div>`);return}const [recovery,mail,connections,staff,translation,tlsSettings,transport]=await Promise.all([api("/admin/recovery"),api("/admin/mail/settings"),api("/admin/connections"),api("/admin/staff"),api("/admin/translations"),api("/admin/tls/settings"),api("/admin/transport/settings")]);
 
 
@@ -1135,14 +1216,38 @@ async function settingsForms(content,dashboard){
 
 function installWorkspaceInteractions(){
  captureFormBaselines();
- new MutationObserver(()=>{
+ const pendingNodes=new Set();
+ let mutationFrame=0;
+ const flushMutations=()=>{
+  mutationFrame=0;
   if(productEditorForm&&!productEditorForm.isConnected)releaseProductEditor();
-  updatePublicLinks(document,state.locale);adminTranslator?.(document,state.locale);captureFormBaselines();refreshDirtyState()}).observe(main,{childList:true,subtree:true});
+  const nodes=[...pendingNodes];pendingNodes.clear();
+  if(!nodes.length)return;
+  updatePublicLinksIn(nodes,state.locale);
+  syncThemeControls(main,t);
+  if(adminNodeTranslator)adminNodeTranslator(nodes,state.locale);else adminTranslator?.(document,state.locale);
+  const forms=new Set();
+  for(const node of nodes){
+   if(!node||node.nodeType!==1||!node.isConnected)continue;
+   const parentForm=node.closest?.('form[data-form]');if(parentForm)forms.add(parentForm);
+   for(const childForm of node.querySelectorAll?.('form[data-form]')||[])forms.add(childForm);
+  }
+  for(const form of forms)captureFormBaseline(form);
+  if(forms.size)refreshDirtyState();
+ };
+ new MutationObserver(records=>{
+  for(const record of records)for(const node of record.addedNodes)if(node.nodeType===1||node.nodeType===3)pendingNodes.add(node);
+  if(!mutationFrame)mutationFrame=requestAnimationFrame(flushMutations);
+ }).observe(main,{childList:true,subtree:true});
+ let dirtyTimer=0;
  const trackEdit=event=>{
   const form=event.target.closest('form[data-form]');
   if(!form)return;
   if(event.target.matches("[data-screenshot-alt]"))syncScreenshotCaption(event.target);
-  editedForms.add(form);refreshDirtyState();
+  editedForms.add(form);
+  if(event.type==="change"){clearTimeout(dirtyTimer);refreshDirtyState();return}
+  clearTimeout(dirtyTimer);
+  dirtyTimer=setTimeout(()=>refreshDirtyState(),150);
  };
  document.addEventListener('input',trackEdit);
  document.addEventListener('change',trackEdit);

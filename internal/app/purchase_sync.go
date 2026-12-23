@@ -114,6 +114,9 @@ func (s *Service) processLicentivoAuthorization(ctx context.Context) (bool, erro
 	default:
 		return true, s.failAuthorization(ctx, task, lease, "PURCHASE_RESPONSE_INVALID", true)
 	}
+	if state == "manual_review" {
+		s.commerce.failed(authorizationWorker)
+	}
 	finish, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer finishCancel()
 	err = s.db.WithContext(finish).Transaction(func(tx *gorm.DB) error {
@@ -183,11 +186,20 @@ func (s *Service) processLicentivoAuthorization(ctx context.Context) (bool, erro
 // event. Historical commands and keys stay stored; this worker never replays
 // the old management API or returns a long-term key to an account client.
 func (s *Service) queueLaunchMigrations(ctx context.Context) error {
+	if until := s.migrationIdleUntil.Load(); until != 0 && time.Now().UnixNano() < until {
+		return nil
+	}
 	var rows []storage.Entitlement
 	if err := s.db.WithContext(ctx).Where("launch_purchase_ref IS NULL AND applied_version > 0 AND status <> 'revoked'").Order("updated_at,id").Limit(10).Find(&rows).Error; err != nil {
 		return ErrStorage
 	}
+	if len(rows) == 0 {
+		s.migrationIdleUntil.Store(time.Now().Add(5 * time.Minute).UnixNano())
+		return nil
+	}
+	s.migrationIdleUntil.Store(0)
 	for _, row := range rows {
+		s.commerce.mark(migrationWorker, "running")
 		coverages, err := s.coverageRows(s.db.WithContext(ctx), row.ID)
 		if err != nil {
 			return databaseError(err)

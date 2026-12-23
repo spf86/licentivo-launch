@@ -37,12 +37,27 @@ type ClientConfig struct {
 	AllowPrivate, AllowHTTP bool
 }
 
-func NewClient(config ClientConfig) (*Client, error) {
-	u, err := url.Parse(config.BaseURL)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "https" && !(config.AllowHTTP && u.Scheme == "http")) || !strings.HasPrefix(config.APIKey, "lv_api_") || len(config.APIKey) > 100 || strings.ContainsAny(config.APIKey, " \r\n\t") {
-		return nil, ErrCredentials
+var (
+	reservedPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),
+		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("192.0.0.0/24"),
+		netip.MustParsePrefix("198.18.0.0/15"),
+		netip.MustParsePrefix("240.0.0.0/4"),
 	}
-	transport := &http.Transport{TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 10 * time.Second, MaxIdleConns: 10, IdleConnTimeout: 30 * time.Second}
+	publicTransport  = newGuardedTransport(false)
+	privateTransport = newGuardedTransport(true)
+)
+
+func newGuardedTransport(allowPrivate bool) *http.Transport {
+	transport := &http.Transport{
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: 10 * time.Second,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       90 * time.Second,
+		ForceAttemptHTTP2:     true,
+	}
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
 		if err != nil {
@@ -53,7 +68,7 @@ func NewClient(config ClientConfig) (*Client, error) {
 			return nil, err
 		}
 		for _, ip := range ips {
-			if !config.AllowPrivate && !publicIP(ip) {
+			if !allowPrivate && !publicIP(ip) {
 				return nil, ErrUnavailable
 			}
 		}
@@ -70,15 +85,28 @@ func NewClient(config ClientConfig) (*Client, error) {
 		}
 		return nil, ErrUnavailable
 	}
+	return transport
+}
+
+func NewClient(config ClientConfig) (*Client, error) {
+	u, err := url.Parse(config.BaseURL)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "https" && !(config.AllowHTTP && u.Scheme == "http")) || !strings.HasPrefix(config.APIKey, "lv_api_") || len(config.APIKey) > 100 || strings.ContainsAny(config.APIKey, " \r\n\t") {
+		return nil, ErrCredentials
+	}
+	transport := publicTransport
+	if config.AllowPrivate {
+		transport = privateTransport
+	}
 	return &Client{base: strings.TrimRight(config.BaseURL, "/"), key: config.APIKey, http: &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
+
 func publicIP(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
 		return false
 	}
-	for _, prefix := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "198.18.0.0/15", "240.0.0.0/4"} {
-		if netip.MustParsePrefix(prefix).Contains(ip) {
+	for _, prefix := range reservedPrefixes {
+		if prefix.Contains(ip) {
 			return false
 		}
 	}

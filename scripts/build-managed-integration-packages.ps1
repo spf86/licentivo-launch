@@ -11,7 +11,8 @@ $taskSDK=if($Source){[IO.Path]::GetFullPath($Source)}else{Join-Path $taskRoot 'e
 & (Join-Path $PSScriptRoot 'prepare-examples.ps1') -Source $taskSDK -VerifyOnly
 & node (Join-Path $PSScriptRoot 'prepare-managed-sdk.mjs') $taskSDK $SourceRevision
 if($LASTEXITCODE -ne 0){throw 'Managed SDK preparation failed.'}
-$taskOutput=if($Output){[IO.Path]::GetFullPath($Output)}else{Join-Path $taskRoot 'artifacts/integration-packages-managed-0.1.10'}
+$taskArtifactsRoot=if($env:LAUNCH_ARTIFACTS_DIR){[IO.Path]::GetFullPath($env:LAUNCH_ARTIFACTS_DIR)}else{Join-Path $taskRoot '.artifacts'}
+$taskOutput=if($Output){[IO.Path]::GetFullPath($Output)}else{Join-Path $taskArtifactsRoot 'integration-packages-managed-0.1.10'}
 if(-not $taskOutput.StartsWith($taskRoot+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){throw 'Output must remain within the workspace.'}
 if(Test-Path -LiteralPath $taskOutput){throw 'Choose a new package output directory; old artifacts are retained.'}
 New-Item -ItemType Directory -Path $taskOutput -Force | Out-Null

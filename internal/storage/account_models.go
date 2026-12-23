@@ -8,7 +8,7 @@ type EmailCredential struct {
 	Kind        string     `gorm:"type:enum('verify','reset','change_email');not null"`
 	TokenHash   []byte     `gorm:"type:binary(32);not null;uniqueIndex"`
 	TargetEmail string     `gorm:"type:varchar(254);not null"`
-	ExpiresAt   time.Time  `gorm:"type:datetime(6);not null"`
+	ExpiresAt   time.Time  `gorm:"type:datetime(6);not null;index:ix_email_credentials_expires"`
 	UsedAt      *time.Time `gorm:"type:datetime(6)"`
 	CreatedAt   time.Time  `gorm:"type:datetime(6);not null"`
 	User        *User      `gorm:"foreignKey:UserID;constraint:OnDelete:RESTRICT"`
@@ -51,13 +51,13 @@ type EmailOutbox struct {
 	PolicyName         string     `gorm:"type:varchar(160);not null;default:''"`
 	ID                 string     `gorm:"type:char(36) CHARACTER SET ascii COLLATE ascii_bin;primaryKey"`
 	Ciphertext         []byte     `gorm:"type:mediumblob;not null"`
-	Status             string     `gorm:"type:enum('pending','running','retrying','sent','manual_review','cancelled');not null;index:ix_mail_claim,priority:1;index:ix_mail_priority,priority:2"`
+	Status             string     `gorm:"type:enum('pending','running','retrying','sent','manual_review','cancelled');not null;index:ix_mail_claim,priority:1;index:ix_mail_priority,priority:2;index:ix_mail_retention,priority:1;index:ix_mail_lease,priority:1"`
 	Attempts           uint64     `gorm:"not null;default:0"`
 	AvailableAt        time.Time  `gorm:"type:datetime(6);not null;index:ix_mail_claim,priority:2;index:ix_mail_priority,priority:3"`
 	LeaseToken         *string    `gorm:"type:char(36) CHARACTER SET ascii COLLATE ascii_bin"`
-	LeaseUntil         *time.Time `gorm:"type:datetime(6)"`
+	LeaseUntil         *time.Time `gorm:"type:datetime(6);index:ix_mail_lease,priority:2"`
 	LastErrorCode      *string    `gorm:"type:varchar(80) CHARACTER SET ascii COLLATE ascii_bin"`
-	CreatedAt          time.Time  `gorm:"type:datetime(6);not null"`
+	CreatedAt          time.Time  `gorm:"type:datetime(6);not null;index:ix_mail_retention,priority:2"`
 	SentAt             *time.Time `gorm:"type:datetime(6)"`
 }
 

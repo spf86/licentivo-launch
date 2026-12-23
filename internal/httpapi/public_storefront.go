@@ -2,7 +2,8 @@ package httpapi
 
 import (
 	"bytes"
-	"encoding/json"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 
 	"licentivo-launch/internal/app"
 )
@@ -24,18 +26,41 @@ type publicPlan struct {
 }
 type publicDocument struct{ Key, Title, Body, URL string }
 type publicPageView struct {
-	Site                                                                                app.SiteView
-	SEO                                                                                 app.PublicSEOMetadata
-	Kind, Language, Home, ProductURL, DownloadURL, DocsURL, DocumentTitle, DocumentBody string
-	Links                                                                               []publicLink
-	Plans                                                                               []publicPlan
-	Documents                                                                           []publicDocument
-	DocumentHTML                                                                        template.HTML
-	DocHeadings                                                                         []app.DocumentHeading
-	JSONLD                                                                              template.JS
+	Site                                                                                     app.SiteView
+	SEO                                                                                      app.PublicSEOMetadata
+	GEOEnabled                                                                               bool
+	Kind, Language, Dir, Home, ProductURL, DownloadURL, DocsURL, DocumentTitle, DocumentBody string
+	Links                                                                                    []publicLink
+	Plans                                                                                    []publicPlan
+	Documents                                                                                []publicDocument
+	DocumentHTML                                                                             template.HTML
+	DocHeadings                                                                              []app.DocumentHeading
+	JSONLD                                                                                   template.JS
 }
 
-var publicTemplate = template.Must(template.New("storefront").Funcs(template.FuncMap{"publicPath": publicPath}).ParseFS(assets, "web/public.html"))
+var (
+	publicTemplateOnce sync.Once
+	publicTemplate     *template.Template
+	publicTemplateCSP  string
+)
+
+func loadPublicTemplate() (*template.Template, string) {
+	publicTemplateOnce.Do(func() {
+		catalog := buildAssetCatalog()
+		raw, err := assets.ReadFile("web/public.html")
+		if err != nil {
+			panic(err)
+		}
+		v := versionPage(raw, catalog, true)
+		publicTemplate = template.Must(template.New("public.html").Funcs(template.FuncMap{"publicPath": publicPath}).Parse(string(v.body)))
+		publicTemplateCSP = v.csp
+	})
+	return publicTemplate, publicTemplateCSP
+}
+
+func init() {
+	_, _ = loadPublicTemplate()
+}
 
 func (v publicPageView) Navigation(path string) string {
 	if v.Site.Environment != "sandbox" {
@@ -126,24 +151,101 @@ func publicPrice(plan app.PlanView) (int64, string, uint64) {
 func (a *application) registerPublicStorefront(mux *http.ServeMux) {
 	for _, locale := range []string{"zh-cn", "en", "ja", "ko", "de", "fr", "es", "pt-br", "it", "ru"} {
 		for _, page := range []struct{ suffix, kind string }{
-			{"/{$}", "home"}, {"/products/{slug}", "product"}, {"/products/{slug}/download", "download"},
-			{"/products/{slug}/docs", "docs"}, {"/products/{slug}/docs/{document}", "docs"},
+			{"/{$}", "home"}, {"/products/{slug}/download", "download"},
+			{"/products/{slug}/docs", "docs"},
 		} {
-			mux.HandleFunc("GET /"+locale+page.suffix, func(w http.ResponseWriter, r *http.Request) {
+			mux.HandleFunc("GET /"+locale+page.suffix, a.limited("storefront", 180, func(w http.ResponseWriter, r *http.Request) {
 				r.SetPathValue("locale", locale)
 				r.SetPathValue("kind", page.kind)
 				a.publicStorefront(w, r)
-			})
+			}))
 		}
+		mux.HandleFunc("GET /"+locale+"/index.md", a.limited("geo-md", 60, func(w http.ResponseWriter, r *http.Request) {
+			a.serveMarkdownMirror(w, r, locale, "home", "", "")
+		}))
+		mux.HandleFunc("GET /"+locale+"/products/{slug}", a.limited("storefront", 180, func(w http.ResponseWriter, r *http.Request) {
+			if rawSlug := r.PathValue("slug"); strings.HasSuffix(rawSlug, ".md") {
+				a.serveMarkdownMirror(w, r, locale, "product", strings.TrimSuffix(rawSlug, ".md"), "")
+				return
+			}
+			r.SetPathValue("locale", locale)
+			r.SetPathValue("kind", "product")
+			a.publicStorefront(w, r)
+		}))
+		mux.HandleFunc("GET /"+locale+"/products/{slug}/docs/{document}", a.limited("storefront", 180, func(w http.ResponseWriter, r *http.Request) {
+			if rawDoc := r.PathValue("document"); strings.HasSuffix(rawDoc, ".md") {
+				a.serveMarkdownMirror(w, r, locale, "docs", r.PathValue("slug"), strings.TrimSuffix(rawDoc, ".md"))
+				return
+			}
+			r.SetPathValue("locale", locale)
+			r.SetPathValue("kind", "docs")
+			a.publicStorefront(w, r)
+		}))
 	}
-	mux.HandleFunc("GET /robots.txt", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /robots.txt", a.limited("robots", 60, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=300")
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = fmt.Fprint(w, "User-agent: *\nDisallow: /api/\nDisallow: /admin\nDisallow: /account\nDisallow: /setup\nDisallow: /paddle-checkout\n")
-		if a.service != nil && a.service.PublicURL() != "" {
-			_, _ = fmt.Fprintf(w, "Sitemap: %s/sitemap.xml\n", a.service.PublicURL())
+		if a.service != nil {
+			_, _ = fmt.Fprint(w, a.service.RobotsTXT(r.Context()))
+			return
 		}
-	})
-	mux.HandleFunc("GET /sitemap.xml", a.publicSitemap)
+		_, _ = fmt.Fprint(w, "User-agent: *\nDisallow: /api/\nDisallow: /admin\nDisallow: /account\nDisallow: /setup\nDisallow: /paddle-checkout\n")
+	}))
+	mux.HandleFunc("GET /llms.txt", a.limited("llms", 60, func(w http.ResponseWriter, r *http.Request) {
+		a.serveLLMsTXT(w, r, false)
+	}))
+	mux.HandleFunc("GET /llms-full.txt", a.limited("llms-full", 30, func(w http.ResponseWriter, r *http.Request) {
+		a.serveLLMsTXT(w, r, true)
+	}))
+	mux.HandleFunc("GET /sitemap.xml", a.limited("sitemap", 15, a.publicSitemap))
+}
+
+func (a *application) serveLLMsTXT(w http.ResponseWriter, r *http.Request, full bool) {
+	if a.service == nil {
+		http.NotFound(w, r)
+		return
+	}
+	content, err := a.service.PublicLLMsTXT(r.Context(), full)
+	if err != nil {
+		publicError(w, r, err)
+		return
+	}
+	payload := []byte(content)
+	sum := sha256.Sum256(payload)
+	etag := `"` + hex.EncodeToString(sum[:16]) + `"`
+	w.Header().Del("X-Robots-Tag")
+	w.Header().Set("Cache-Control", "public, max-age=300, stale-while-revalidate=600")
+	w.Header().Set("ETag", etag)
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = w.Write(payload)
+}
+
+func (a *application) serveMarkdownMirror(w http.ResponseWriter, r *http.Request, locale, kind, slug, document string) {
+	if a.service == nil {
+		http.NotFound(w, r)
+		return
+	}
+	content, err := a.service.PublicMarkdownMirror(r.Context(), locale, kind, slug, document)
+	if err != nil {
+		publicError(w, r, err)
+		return
+	}
+	payload := []byte(content)
+	sum := sha256.Sum256(payload)
+	etag := `"` + hex.EncodeToString(sum[:16]) + `"`
+	w.Header().Del("X-Robots-Tag")
+	w.Header().Set("Cache-Control", "public, max-age=300, stale-while-revalidate=600")
+	w.Header().Set("ETag", etag)
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	_, _ = w.Write(payload)
 }
 
 func (a *application) publicStorefront(w http.ResponseWriter, r *http.Request) {
@@ -218,7 +320,11 @@ func (a *application) publicStorefront(w http.ResponseWriter, r *http.Request) {
 		publicError(w, r, err)
 		return
 	}
-	view := publicPageView{Site: site, SEO: seo, Kind: kind, Language: locale, Home: publicPath(locale, "home", "", ""), Plans: []publicPlan{}, Links: []publicLink{}}
+	dir := "ltr"
+	if locale == "ar" || locale == "ur" {
+		dir = "rtl"
+	}
+	view := publicPageView{Site: site, SEO: seo, GEOEnabled: a.service.PublicGEOEnabled(r.Context()), Kind: kind, Language: locale, Dir: dir, Home: publicPath(locale, "home", "", ""), Plans: []publicPlan{}, Links: []publicLink{}}
 	if site.Product != nil {
 		view.ProductURL, view.DownloadURL, view.DocsURL = publicPath(locale, "product", site.Product.Slug, ""), publicPath(locale, "download", site.Product.Slug, ""), publicPath(locale, "docs", site.Product.Slug, "")
 		view.Documents = productDocuments(site, locale, site.Product.Slug)
@@ -262,25 +368,36 @@ func (a *application) publicStorefront(w http.ResponseWriter, r *http.Request) {
 	if !view.SEO.NoIndex {
 		w.Header().Del("X-Robots-Tag")
 	}
-	if site.Product != nil && kind == "product" {
-		data := map[string]any{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": site.Product.Name, "description": view.SEO.Description, "url": view.SEO.Canonical}
+	if kind == "home" || (site.Product != nil && kind == "product") {
 		offers := []map[string]any{}
-		for _, plan := range site.Plans {
-			if plan.AllowPurchase && !plan.PreviewOnly {
-				amount, _, _ := publicPrice(plan)
-				offers = append(offers, map[string]any{"@type": "Offer", "name": plan.Name, "priceCurrency": plan.Currency, "price": publicAmount(amount, plan.Currency), "url": view.SEO.Canonical})
+		if site.Product != nil && kind == "product" {
+			for _, plan := range site.Plans {
+				if plan.AllowPurchase && !plan.PreviewOnly {
+					amount, _, _ := publicPrice(plan)
+					offers = append(offers, map[string]any{"@type": "Offer", "name": plan.Name, "priceCurrency": plan.Currency, "price": publicAmount(amount, plan.Currency), "availability": "https://schema.org/InStock", "url": view.SEO.Canonical})
+				}
 			}
 		}
-		if len(offers) > 0 {
-			data["offers"] = offers
+		if raw := a.service.PublicJSONLD(r.Context(), site, view.SEO, kind, offers); raw != "" {
+			view.JSONLD = template.JS(raw)
 		}
-		raw, _ := json.Marshal(data)
-		view.JSONLD = template.JS(raw)
 	}
+	tmpl, csp := loadPublicTemplate()
 	var body bytes.Buffer
-	if err := publicTemplate.ExecuteTemplate(&body, "public.html", view); err != nil {
+	if err := tmpl.ExecuteTemplate(&body, "public.html", view); err != nil {
 		http.Error(w, "Page unavailable", 500)
 		return
+	}
+	w.Header().Set("Content-Security-Policy", csp)
+	if environment != "sandbox" {
+		sum := sha256.Sum256(body.Bytes())
+		etag := `"` + hex.EncodeToString(sum[:16]) + `"`
+		w.Header().Set("Cache-Control", "public, max-age=60, stale-while-revalidate=300")
+		w.Header().Set("ETag", etag)
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && etagMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(body.Bytes())
@@ -409,8 +526,17 @@ func (a *application) publicSitemap(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Sitemap unavailable", 503)
 		return
 	}
+	payload := append([]byte(xml.Header), raw...)
+	sum := sha256.Sum256(payload)
+	etag := `"` + hex.EncodeToString(sum[:16]) + `"`
+	w.Header().Set("Cache-Control", "public, max-age=900")
+	w.Header().Set("ETag", etag)
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	_, _ = w.Write(append([]byte(xml.Header), raw...))
+	_, _ = w.Write(payload)
 }
 
 func publicProductSlugs(site app.SiteView) []string {

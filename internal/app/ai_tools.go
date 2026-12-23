@@ -34,7 +34,7 @@ type aiQuery struct {
 	Offset      int    `json:"offset,omitempty"`
 }
 
-var aiAreas = []string{"overview", "catalog", "orders", "customers", "customer_products", "refunds", "invoices", "operations", "readiness", "connections", "mail", "mail_quota", "reminders", "policies", "seo", "documents", "staff", "translations", "audit", "sales", "sales_transactions", "ai_models", "ai_schedules", "admin_pages", "customer_orders", "plan_versions", "integration_context", "licensing", "tls", "transport", "recovery", "reminder_jobs", "reminder_preview", "reminder_preference", "ai_operations", "ai_tasks", "ai_connections"}
+var aiAreas = []string{"setup_progress", "overview", "catalog", "orders", "customers", "customer_products", "refunds", "invoices", "operations", "readiness", "connections", "mail", "mail_quota", "reminders", "policies", "seo", "geo", "documents", "staff", "translations", "audit", "sales", "sales_transactions", "ai_models", "ai_schedules", "admin_pages", "customer_orders", "plan_versions", "integration_context", "licensing", "tls", "transport", "recovery", "reminder_jobs", "reminder_preview", "reminder_preference", "ai_operations", "ai_tasks", "ai_connections"}
 
 func (s *Service) aiQuery(ctx context.Context, p Principal, in aiQuery) (any, error) {
 	if !p.IsAdmin() {
@@ -47,6 +47,8 @@ func (s *Service) aiQuery(ctx context.Context, p Principal, in aiQuery) (any, er
 		return nil, ErrInvalid
 	}
 	switch in.Area {
+	case "setup_progress":
+		return s.aiSetupProgress(ctx, p)
 	case "admin_pages":
 		return aiAdminPages, nil
 	case "customer_orders":
@@ -115,6 +117,8 @@ func (s *Service) aiQuery(ctx context.Context, p Principal, in aiQuery) (any, er
 		return s.StorePolicies(ctx, p)
 	case "seo":
 		return s.SEOSettings(ctx, p, in.ProductID, in.Locale)
+	case "geo":
+		return s.GEOSettings(ctx, p, in.ProductID, in.Locale)
 	case "documents":
 		return s.DocumentLibrary(ctx, p, in.ProductID)
 	case "staff":
@@ -193,14 +197,18 @@ type aiAction struct {
 	Apply       func(context.Context, Principal, json.RawMessage) (any, error)
 }
 
+func aiBindRaw[T any](label, area string, run func(context.Context, Principal, json.RawMessage) (any, error)) aiAction {
+	return aiAction{label, area, aiTypeSchema[T](), func(raw json.RawMessage) error { var in T; return ai.Decode(raw, &in) }, run}
+}
+
 func aiBind[T any](label, area string, run func(context.Context, Principal, T) (any, error)) aiAction {
-	return aiAction{label, area, aiTypeSchema[T](), func(raw json.RawMessage) error { var in T; return ai.Decode(raw, &in) }, func(ctx context.Context, p Principal, raw json.RawMessage) (any, error) {
+	return aiBindRaw[T](label, area, func(ctx context.Context, p Principal, raw json.RawMessage) (any, error) {
 		var in T
 		if err := ai.Decode(raw, &in); err != nil {
 			return nil, err
 		}
 		return run(ctx, p, in)
-	}}
+	})
 }
 
 type aiTarget struct {
@@ -226,11 +234,13 @@ type aiInvoiceChange struct {
 	Decision InvoiceDecision `json:"decision"`
 }
 type aiProductChange struct {
-	ID      string         `json:"id"`
-	Name    string         `json:"name"`
-	Slug    string         `json:"slug"`
-	Status  string         `json:"status"`
-	Content ProductContent `json:"content"`
+	ID               string         `json:"id"`
+	Name             string         `json:"name"`
+	Slug             string         `json:"slug"`
+	Status           string         `json:"status"`
+	Content          ProductContent `json:"content"`
+	ClearScreenshots bool           `json:"clear_screenshots,omitempty"`
+	SetAsDefault     bool           `json:"set_as_default,omitempty"`
 }
 
 func aiDone(err error) (any, error) { return map[string]bool{"completed": err == nil}, err }
@@ -297,15 +307,14 @@ func (s *Service) aiActions() map[string]aiAction {
 		"revoke_ai_connection": aiBind("撤销 MCP 接入", "ai_connections", func(ctx context.Context, p Principal, v aiTarget) (any, error) {
 			return aiDone(s.RevokeAIMCPConnection(ctx, p, v.ID))
 		}),
-		"create_document": aiBind("创建产品文档", "documents", s.aiCreateDocument),
+		"create_document":        aiBind("创建产品文档", "documents", s.aiCreateDocument),
+		"batch_create_documents": aiBind("批量创建产品文档", "documents", s.aiBatchCreateDocuments),
 		"save_ai_schedule": aiBind("保存 AI 定时检查", "ai_schedules", func(ctx context.Context, p Principal, in AIScheduleInput) (any, error) {
 			return s.SaveAISchedule(ctx, p, in)
 		}),
-		"save_brand": aiBind("修改店铺品牌", "catalog", s.aiSaveBrand),
-		"save_product": aiBind("保存软件产品", "catalog", func(ctx context.Context, p Principal, v aiProductChange) (any, error) {
-			return s.SaveProduct(ctx, p, ProductView{ID: v.ID, Name: v.Name, Slug: v.Slug, Status: v.Status, Content: v.Content})
-		}),
-		"save_plan": aiBind("保存套餐新版本", "catalog", func(ctx context.Context, p Principal, v PlanView) (any, error) { return s.SavePlan(ctx, p, v) }),
+		"save_brand":   aiBindRaw[Brand]("修改店铺品牌", "catalog", s.aiSaveBrand),
+		"save_product": aiBindRaw[aiProductChange]("保存软件产品", "catalog", s.aiSaveProduct),
+		"save_plan":    aiBindRaw[aiPlanChange]("保存销售套餐", "catalog", s.aiSavePlan),
 		"publish_plan": aiBind("发布销售套餐", "catalog", func(ctx context.Context, p Principal, v aiTarget) (any, error) {
 			return aiDone(s.PublishPlan(ctx, p, v.ID, v.VersionID, v.Environment))
 		}),
@@ -319,9 +328,22 @@ func (s *Service) aiActions() map[string]aiAction {
 			return aiDone(s.SetDefaultProduct(ctx, p, v.ID))
 		}),
 		"change_document": aiBind("修改产品文档", "documents", func(ctx context.Context, p Principal, v aiDocumentChange) (any, error) {
+			if v.Command.Version == 0 {
+				if lib, err := s.DocumentLibrary(ctx, p, v.ProductID); err == nil {
+					v.Command.Version = lib.Version
+				}
+			}
 			return s.ChangeDocumentLibrary(ctx, p, v.ProductID, v.Command)
 		}),
-		"save_seo": aiBind("保存搜索引擎设置", "seo", func(ctx context.Context, p Principal, v SEOInput) (any, error) { return s.SaveSEOSettings(ctx, p, v) }),
+		"save_seo":           aiBind("保存搜索引擎设置", "seo", func(ctx context.Context, p Principal, v SEOInput) (any, error) { return s.SaveSEOSettings(ctx, p, v) }),
+		"save_geo":           aiBind("保存生成式引擎(GEO)设置", "geo", func(ctx context.Context, p Principal, v GEOInput) (any, error) { return s.SaveGEOSettings(ctx, p, v) }),
+		"batch_save_seo_geo": aiBind("批量保存 SEO 与 GEO 设置", "geo", s.aiBatchSaveSEOGEO),
+		"refresh_licentivo_catalog": aiBind("刷新 Licentivo 授权目录", "connections", func(ctx context.Context, p Principal, _ struct{}) (any, error) {
+			return s.SaveLicenseSettings(ctx, p, LicenseSettings{})
+		}),
+		"save_transport_settings": aiBind("修改网站公开地址与协议", "transport", func(ctx context.Context, p Principal, v TransportSettingsInput) (any, error) {
+			return s.SaveTransportSettings(ctx, p, v)
+		}),
 		"save_policy": aiBind("保存或发布条款", "policies", func(ctx context.Context, p Principal, v aiPolicyChange) (any, error) {
 			return s.SaveStorePolicy(ctx, p, v.Key, v.Content, v.Publish)
 		}),
@@ -362,9 +384,6 @@ func (s *Service) aiActions() map[string]aiAction {
 		"sync_translations": aiBind("重新生成内容翻译", "translations", func(ctx context.Context, p Principal, v struct{}) (any, error) { return s.SyncTranslations(ctx, p) }),
 	}
 }
-func (s *Service) aiSaveBrand(ctx context.Context, p Principal, v Brand) (any, error) {
-	return aiDone(s.SaveBrand(ctx, p, v))
-}
 
 type aiProposal struct {
 	Action    string          `json:"action"`
@@ -382,6 +401,9 @@ func (s *Service) aiBefore(ctx context.Context, p Principal, action string, raw 
 	def, ok := s.aiActions()[action]
 	if !ok {
 		return nil, ErrInvalid
+	}
+	if snap, handled, err := s.aiEntitySnapshot(ctx, p, action, raw); handled {
+		return snap, err
 	}
 	var target struct {
 		ID        string `json:"id"`

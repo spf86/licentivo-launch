@@ -92,9 +92,10 @@ func TestAccountStoreOwnershipHTTP(t *testing.T) {
 		return store
 	}
 	var runtimeStarts atomic.Int32
+	stateDir := t.TempDir()
 	open := func(t *testing.T, store SessionStore, cache string) *Application {
 		t.Helper()
-		a, err := NewApplication(Config{Origin: server.URL, ProductID: testProduct, Environment: "sandbox", AllowLocalHTTP: true, Store: store, CacheDir: cache, RuntimeFactory: func(c RuntimeConfig) (Runtime, error) {
+		a, err := NewApplication(Config{Origin: server.URL, ProductID: testProduct, Environment: "sandbox", AllowLocalHTTP: true, Store: store, CacheDir: cache, AccountStateDir: stateDir, RuntimeFactory: func(c RuntimeConfig) (Runtime, error) {
 			runtimeStarts.Add(1)
 			return &fakeRuntime{path: c.CachePath}, nil
 		}})

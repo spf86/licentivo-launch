@@ -1,10 +1,14 @@
 import {interfaceLanguages,interfaceText} from './interface-locale.js';
+import {themeControlHTML,getColorPreference} from './theme.js';
 const escape=value=>String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 export const paymentNames={stripe:"Stripe",paypal:"PayPal",waffo:"Waffo",paddle:"Paddle"};
 export const icon=name=>`<img class="ui-icon" src="/assets/icons/${name}.svg" alt="" width="20" height="20">`;
 export function workspaceAccountMenu(user,locale="zh-CN"){
  const role={admin:"店铺管理员",operations:"运营人员",support:"客服人员"}[user.role]||"网站人员";
- return `<div class="workspace-account"><details class="workspace-account-menu"><summary aria-label="账号菜单"><span class="account-avatar">${icon("user")}</span><span class="account-role">${role}</span>${icon("chevron-down")}</summary><div class="account-popover"><div class="account-identity"><span class="account-avatar">${icon("user")}</span><span><strong>${role}</strong><small data-user-content>${escape(user.email)}</small></span></div><nav aria-label="账号操作"><a href="#/account">${icon("user")}账号中心</a><a href="#/home">${icon("external-link")}查看商店</a><button type="button" data-action="logout">${icon("log-out")}退出登录</button></nav><label class="admin-language">${escape(interfaceText('语言',locale))}<select data-language data-user-content>${interfaceLanguages.map(language=>`<option value="${language.code}" ${language.code===locale?'selected':''}>${language.name}</option>`).join('')}</select></label></div></details></div>`;
+ const pref=getColorPreference();
+ const appearanceOptions=[["system","跟随系统"],["light","浅色"],["dark","暗夜"],["gray-blue","灰蓝"]];
+ const copilot=user?.role==="admin"&&!user?.password_change_required?`<button type="button" id="console-copilot-toggle" class="copilot-toggle-btn" data-action="toggle-ai-copilot" aria-expanded="false" aria-controls="copilot-drawer" aria-label="${escape(interfaceText('打开 AI 副驾',locale))}" title="${escape(interfaceText('AI 副驾',locale))} (Ctrl+J)"><img class="ai-ui-icon" src="/assets/icons/ai-hubot.svg" alt="" width="17" height="17"><span>${escape(interfaceText('AI 副驾',locale))}</span></button>`:"";
+ return `<div class="workspace-account">${copilot}${themeControlHTML((_k,fb)=>interfaceText(fb,locale))}<details class="workspace-account-menu"><summary aria-label="账号菜单"><span class="account-avatar">${icon("user")}</span><span class="account-role">${role}</span>${icon("chevron-down")}</summary><div class="account-popover"><div class="account-identity"><span class="account-avatar">${icon("user")}</span><span><strong>${role}</strong><small data-user-content>${escape(user.email)}</small></span></div><nav aria-label="账号操作"><a href="#/account">${icon("user")}账号中心</a><a href="#/home">${icon("external-link")}查看商店</a><button type="button" data-action="logout">${icon("log-out")}退出登录</button></nav><label class="admin-language admin-appearance">${escape(interfaceText('外观',locale))}<select data-color-preference>${appearanceOptions.map(([value,label])=>`<option value="${value}" ${value===pref?'selected':''}>${escape(interfaceText(label,locale))}</option>`).join('')}</select></label><label class="admin-language">${escape(interfaceText('语言',locale))}<select data-language data-user-content>${interfaceLanguages.map(language=>`<option value="${language.code}" ${language.code===locale?'selected':''}>${language.name}</option>`).join('')}</select></label></div></details></div>`;
 }
 
 export function installAccountMenuInteractions(root=document){
@@ -45,7 +49,7 @@ export function initializeMailForm(root){
  sync();
 }
 
-export const settingsSections={payments:"收款",mail:"邮件与注册",reminders:"到期提醒",licensing:"授权系统",website:"网站与安全",policies:"条款与政策",translation:"语言与翻译",seo:"SEO",staff:"人员",data:"数据"};
+export const settingsSections={payments:"收款",mail:"邮件与注册",reminders:"到期提醒",licensing:"授权系统",website:"网站与安全",policies:"条款与政策",translation:"语言与翻译",seo:"SEO",geo:"GEO",staff:"人员",data:"数据"};
 export function settingsWorkspace(panels,selected="payments"){
  const labels=settingsSections;
  if(selected==="customlicensing")selected="licensing";

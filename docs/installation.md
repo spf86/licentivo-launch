@@ -4,7 +4,7 @@ This guide starts with a ready-to-run Licentivo Launch release package. The proj
 
 ## Download the server package
 
-Choose a Windows or Linux package for amd64 or arm64 from [GitHub Releases](https://github.com/spf86/licentivo-launch/releases/tag/v0.3.14-beta), then extract it. The package includes the executable, installation guide, public configuration example and license notices.
+Choose a Windows or Linux package for amd64 or arm64 from [GitHub Releases](https://github.com/spf86/licentivo-launch/releases/tag/v0.3.15-beta), then extract it. The package includes the executable, installation guide, public configuration example and license notices.
 
 You need MySQL 8.0.16+, an empty database and an account permitted to create/alter application tables. Go, Git, Node.js and a compiler are not required to run the package. The [binary guide](binary-installation.md) lists direct downloads, architecture selection and checksum verification.
 
@@ -202,6 +202,25 @@ Compose/MySQL 8.4 container operation has not yet been validated in the recorded
 ```powershell
 ./launch.exe check --config ./config.yaml
 ```
+
+### Background tasks
+
+Open **运营工具 → 上线检查 → 后台任务明细** to check the most recent heartbeat, queue depth, items needing review and failures for each commerce worker. The authenticated `GET /api/v1/admin/readiness` response includes the same data in `workers`. Heartbeats and failure counters describe the current process and reset on restart. MySQL holds the queues and review flags across restarts.
+
+| Worker | Poll interval | Maximum items per pass |
+| --- | --- | --- |
+| Payment callbacks | 1 second | 10 |
+| Purchase synchronization | 1 second | 20 |
+| Identity revocations | 2 seconds | 10 |
+| Coverage transitions | 2 seconds | 20 |
+| Legacy license migrations | 2 seconds | 10 |
+| Approved refunds | 3 seconds | 10 |
+| Content translations | 5 seconds | 1 |
+| Outstanding payment checks | 10 seconds | 10 |
+
+Each worker processes one batch at a time. A slow translation does not hold the payment, refund or authorization workers. The intervals control polling. Each task still observes its own retry time, and the workers share the database connection pool. The outstanding payment count includes only checks that are due. Queue counts for callbacks, authorizations, revocations, refunds and translations include work in progress and delayed retries.
+
+During post-restore review, only identity revocations continue among these workers. Follow the recovery procedure below before resuming transactions. Mail and AI use their existing separate workers.
 
 ## Backup and restore
 

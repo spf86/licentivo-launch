@@ -11,29 +11,36 @@ export const interfaceLanguages=[
  {code:'ur',name:'اردو',catalog:'ur'}, {code:'ja',name:'日本語',catalog:'ja'}
 ];
 const catalogs=new Map(),templates=new Map(),pending=new Map();
+const fallbackCatalogs={ko:'en',ru:'en'};
 export function interfaceLanguage(locale){return interfaceLanguages.find(item=>item.code.toLowerCase()===String(locale).toLowerCase()||item.catalog===locale);}
-export async function prepareInterfaceLocale(locale){
- const language=interfaceLanguage(locale);if(!language||language.catalog==='zh')return;
- if(catalogs.has(language.catalog))return;
- if(!pending.has(language.catalog))pending.set(language.catalog,fetch('/assets/interface-locales/'+language.catalog+'.json').then(async response=>{
-  if(!response.ok)throw Error('Interface translation unavailable: '+language.catalog);
-  const values=await response.json();catalogs.set(language.catalog,values);
+async function loadCatalog(catalog){
+ if(!catalog||catalog==='zh'||catalogs.has(catalog))return;
+ if(!pending.has(catalog))pending.set(catalog,fetch('/assets/interface-locales/'+catalog+'.json').then(async response=>{
+  if(!response.ok)throw Error('Interface translation unavailable: '+catalog);
+  const values=await response.json();catalogs.set(catalog,values);
   const rules=[];
   for(const [source,translation]of Object.entries(values))if(/\{\d+\}/.test(source)){
    const names=[];
    const pattern=source.replace(/[.*+?^${}()|[\]\\]/g,'\\$&').replace(/\\\{(\d+)\\\}/g,(_match,id)=>{names.push(id);return '(.+?)';});
    rules.push({pattern:new RegExp('^'+pattern+'$'),names,translation});
   }
-  templates.set(language.catalog,rules);return values;
- }).finally(()=>pending.delete(language.catalog)));
- await pending.get(language.catalog);
+  templates.set(catalog,rules);return values;
+ }).finally(()=>pending.delete(catalog)));
+ await pending.get(catalog);
+}
+export async function prepareInterfaceLocale(locale){
+ const language=interfaceLanguage(locale);
+ const catalog=language?.catalog||fallbackCatalogs[String(locale||'').toLowerCase()];
+ await loadCatalog(catalog);
 }
 export function interfaceText(source,locale,fallback){
  if(typeof source!=='string')return fallback??source??'';
  const language=interfaceLanguage(locale);if(language?.catalog==='zh')return source;
- const dictionary=catalogs.get(language?.catalog);
+ if(!language&&fallback!==undefined)return fallback;
+ const catalog=language?.catalog||fallbackCatalogs[String(locale||'').toLowerCase()];
+ const dictionary=catalogs.get(catalog);
  if(dictionary?.[source])return dictionary[source];
- for(const rule of templates.get(language?.catalog)||[]){const match=source.match(rule.pattern);if(match){const values={};rule.names.forEach((name,index)=>values[name]=match[index+1]);return rule.translation.replace(/\{(\d+)\}/g,(_match,id)=>values[id]??'');}}
+ for(const rule of templates.get(catalog)||[]){const match=source.match(rule.pattern);if(match){const values={};rule.names.forEach((name,index)=>values[name]=match[index+1]);return rule.translation.replace(/\{(\d+)\}/g,(_match,id)=>values[id]??'');}}
  return fallback??source;
 }
 export function applyInterfaceLocale(locale){

@@ -130,7 +130,10 @@ func (s *Service) Login(ctx context.Context, address, password, kind string) (Se
 	if parseErr == nil && err == nil {
 		hash = user.PasswordHash
 	}
-	valid := security.VerifyPassword(hash, password)
+	valid, _, verifyErr := security.VerifyPasswordContext(ctx, hash, password)
+	if errors.Is(verifyErr, security.ErrBusy) || errors.Is(verifyErr, context.DeadlineExceeded) {
+		return SessionGrant{}, &Error{Status: 503, Code: "AUTH_BUSY", Message: "登录请求较多，请稍后重试", RetryAfter: 2}
+	}
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return SessionGrant{}, ErrStorage
 	}
@@ -198,6 +201,11 @@ func (s *Service) Login(ctx context.Context, address, password, kind string) (Se
 	return grant, nil
 }
 
+type userWithStaffRole struct {
+	storage.User
+	StaffRole *string `gorm:"column:staff_role"`
+}
+
 func (s *Service) Authenticate(ctx context.Context, token, kind string) (Principal, error) {
 	if len(token) != 43 {
 		return Principal{}, ErrUnauthorized
@@ -209,18 +217,22 @@ func (s *Service) Authenticate(ctx context.Context, token, kind string) (Princip
 		}
 		return Principal{}, ErrStorage
 	}
-	var user storage.User
-	if err := s.db.WithContext(ctx).First(&user, "id = ? AND status = 'active'", session.UserID).Error; err != nil {
+	var joined userWithStaffRole
+	if err := s.db.WithContext(ctx).Model(&storage.User{}).
+		Select("users.*, staff_accounts.role AS staff_role").
+		Joins("LEFT JOIN staff_accounts ON staff_accounts.user_id = users.id").
+		Where("users.id = ? AND users.status = 'active'", session.UserID).
+		First(&joined).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return Principal{}, ErrUnauthorized
 		}
 		return Principal{}, ErrStorage
 	}
-	role, err := s.role(s.db.WithContext(ctx), user)
-	if err != nil {
-		return Principal{}, err
+	role := "customer"
+	if joined.StaffRole != nil && *joined.StaffRole != "" {
+		role = *joined.StaffRole
 	}
-	return Principal{User: user, Session: session, Role: role}, nil
+	return Principal{User: joined.User, Session: session, Role: role}, nil
 }
 
 func (s *Service) Register(ctx context.Context, address, password string) error {
@@ -231,7 +243,10 @@ func (s *Service) Register(ctx context.Context, address, password string) error 
 	if err != nil {
 		return err
 	}
-	hash, err := security.HashPassword(password)
+	hash, err := security.HashPasswordContext(ctx, password)
+	if errors.Is(err, security.ErrBusy) || errors.Is(err, context.DeadlineExceeded) {
+		return &Error{Status: 503, Code: "AUTH_BUSY", Message: "注册请求较多，请稍后重试", RetryAfter: 2}
+	}
 	if err != nil {
 		return problem(400, "PASSWORD_INVALID", "密码长度应为 12–128 字节")
 	}

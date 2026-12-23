@@ -334,33 +334,33 @@ func (s *Service) SalesAnalytics(ctx context.Context, p Principal, q SalesQuery)
 		// A customer's first payment is evaluated using the same product/plan,
 		// environment and currency filters as the selected report.
 		prior := map[string]bool{}
-		priorSQL := "SELECT DISTINCT o.user_id FROM payments p JOIN orders o ON o.id=p.order_id JOIN plan_versions pv ON pv.id=o.plan_version_id WHERE p.status='succeeded' AND p.paid_at < ? AND p.environment=? AND p.currency=?"
-		priorArgs := []any{w.start, q.Environment, q.Currency}
-		if q.ProductID != "" {
-			priorSQL += " AND o.product_id=?"
-			priorArgs = append(priorArgs, q.ProductID)
-		}
-		if q.PlanID != "" {
-			priorSQL += " AND pv.plan_id=?"
-			priorArgs = append(priorArgs, q.PlanID)
-		}
-		priorRows, err := tx.Raw(priorSQL, priorArgs...).Rows()
-		if err != nil {
-			return err
-		}
-		for priorRows.Next() {
-			var id string
-			if err := priorRows.Scan(&id); err != nil {
-				priorRows.Close()
-				return err
+		if len(current.buyers) > 0 {
+			buyers := make([]string, 0, len(current.buyers))
+			for id := range current.buyers {
+				buyers = append(buyers, id)
 			}
-			prior[id] = true
+			for start := 0; start < len(buyers); start += 1000 {
+				end := min(start+1000, len(buyers))
+				chunk := buyers[start:end]
+				priorSQL := "SELECT DISTINCT o.user_id FROM payments p JOIN orders o ON o.id=p.order_id JOIN plan_versions pv ON pv.id=o.plan_version_id WHERE o.user_id IN ? AND p.status='succeeded' AND p.paid_at < ? AND p.environment=? AND p.currency=?"
+				priorArgs := []any{chunk, w.start, q.Environment, q.Currency}
+				if q.ProductID != "" {
+					priorSQL += " AND o.product_id=?"
+					priorArgs = append(priorArgs, q.ProductID)
+				}
+				if q.PlanID != "" {
+					priorSQL += " AND pv.plan_id=?"
+					priorArgs = append(priorArgs, q.PlanID)
+				}
+				var matched []string
+				if err := tx.Raw(priorSQL, priorArgs...).Scan(&matched).Error; err != nil {
+					return err
+				}
+				for _, id := range matched {
+					prior[id] = true
+				}
+			}
 		}
-		if err := priorRows.Err(); err != nil {
-			priorRows.Close()
-			return err
-		}
-		priorRows.Close()
 		for id, orders := range current.buyers {
 			if !prior[id] {
 				out.Metrics.NewCustomers++

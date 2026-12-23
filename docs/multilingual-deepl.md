@@ -36,6 +36,8 @@ Logos, theme colors, prices, currency codes, software versions, download URLs, e
 
 ## Jobs, usage, and storage
 
+- Each Launch process polls for one translation every five seconds. A long request occupies only the translation worker. Payment, refund and purchase synchronization workers have independent schedules.
+- On graceful shutdown, an interrupted job returns to the queue without consuming a retry. After a crash, an expired lease allows another worker to resume it. See [background tasks](installation.md#background-tasks) for queue status.
 - Source content is committed to MySQL before asynchronous translation, so a provider outage does not lose it.
 - SHA-256 source hashes prevent repeated translation of unchanged content.
 - Retries process missing target languages without redoing completed ones.

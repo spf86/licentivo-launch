@@ -23,7 +23,7 @@ func (a *application) registerStorePolicies(mux *http.ServeMux) {
 			return a.service.SaveStorePolicy(r.Context(), p, r.PathValue("key"), in, action.publish)
 		})
 	}
-	a.route(mux, "GET /api/v1/policies/{key}", false, 0, func(w http.ResponseWriter, r *http.Request, p app.Principal) (any, error) {
+	a.route(mux, "GET /api/v1/policies/{key}", false, 180, func(w http.ResponseWriter, r *http.Request, p app.Principal) (any, error) {
 		w.Header().Set("Cache-Control", "no-store")
 		return a.service.PublishedPolicy(r.Context(), r.PathValue("key"))
 	})

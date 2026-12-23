@@ -2,7 +2,10 @@ package mailer
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"mime"
@@ -111,7 +114,20 @@ func (s *SMTP) Send(ctx context.Context, message Message) error {
 	if message.IdempotencyKey != "" {
 		idempotency = "Resend-Idempotency-Key: " + message.IdempotencyKey + "\r\n"
 	}
-	_, err = fmt.Fprintf(writer, "From: %s\r\nTo: %s\r\n%sSubject: %s\r\n%sMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n%s\r\n", s.config.From, message.To, replyHeader, mime.QEncoding.Encode("UTF-8", message.Subject), idempotency, body)
+	dateHeader := time.Now().UTC().Format(time.RFC1123Z)
+	domain := "localhost"
+	if _, d, ok := strings.Cut(s.config.From, "@"); ok && d != "" {
+		domain = d
+	}
+	var seedBytes [16]byte
+	if message.IdempotencyKey != "" {
+		sum := sha256.Sum256([]byte(message.IdempotencyKey))
+		copy(seedBytes[:], sum[:16])
+	} else {
+		_, _ = rand.Read(seedBytes[:])
+	}
+	msgID := fmt.Sprintf("<%s@%s>", hex.EncodeToString(seedBytes[:12]), domain)
+	_, err = fmt.Fprintf(writer, "Date: %s\r\nMessage-ID: %s\r\nFrom: %s\r\nTo: %s\r\n%sSubject: %s\r\n%sMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n%s\r\n", dateHeader, msgID, s.config.From, message.To, replyHeader, mime.QEncoding.Encode("UTF-8", message.Subject), idempotency, body)
 	if err != nil {
 		_ = writer.Close()
 		return ErrDelivery

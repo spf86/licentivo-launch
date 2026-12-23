@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {memoryCards} from '../internal/httpapi/web/ai-memory.js';
-import {artifactCard,aiPresets,aiTimeline,groupAIProviders,uploadCard,messageUploadCard} from '../internal/httpapi/web/ai-workspace.js';
+import {aiApprovalScopes,artifactCard,aiPresets,aiTimeline,groupAIProviders,mcpClientConfig,uploadCard,messageUploadCard} from '../internal/httpapi/web/ai-workspace.js';
+import {canUseAdminAI,copilotPageContext} from '../internal/httpapi/web/ai-copilot.js';
+import {workspaceAccountMenu} from '../internal/httpapi/web/workspace.js';
 
 test('receipts anchor approvals and files to their own tool call across later messages',()=>{
  const msg=(id,role,content)=>({id,role,content,task_id:'parent',created_at:'2026-12-14'});
@@ -67,4 +69,48 @@ test('conversation attachments expose reuse only for a matching available file',
  assert.ok(!messageUploadCard({...file,url:''}).includes('<button'));
  assert.equal(messageUploadCard({...file,id:'wrong'}),'');
  assert.equal(messageUploadCard({...file,url:'https://elsewhere.invalid'}),'');
+});
+
+test('AI UI and Copilot strictly exclude customers, non-admin staff, and storefront routes',()=>{
+ const admin={role:'admin',email:'owner@example.test',password_change_required:false};
+ assert.equal(canUseAdminAI(admin,['admin','overview']),true);
+ assert.equal(canUseAdminAI(admin,['admin','settings','geo']),true);
+
+ // Never allow regular customers, anonymous visitors, non-admin staff, uninitialized admins, or storefront/account routes.
+ assert.equal(canUseAdminAI(null,['admin','overview']),false);
+ assert.equal(canUseAdminAI({role:'customer',email:'buyer@example.test'},['admin','overview']),false);
+ assert.equal(canUseAdminAI({role:'customer',email:'buyer@example.test'},['account']),false);
+ assert.equal(canUseAdminAI({role:'operations',email:'ops@example.test'},['admin','product']),false);
+ assert.equal(canUseAdminAI({role:'support',email:'sup@example.test'},['admin','users']),false);
+ assert.equal(canUseAdminAI({...admin,password_change_required:true},['admin','overview']),false);
+ assert.equal(canUseAdminAI(admin,['home']),false);
+ assert.equal(canUseAdminAI(admin,['account']),false);
+ assert.equal(canUseAdminAI(admin,['product','my-app']),false);
+
+ assert.ok(workspaceAccountMenu(admin).includes('id="console-copilot-toggle"'));
+ assert.ok(!workspaceAccountMenu({role:'customer',email:'buyer@example.test'}).includes('copilot'));
+ assert.ok(!workspaceAccountMenu({role:'operations',email:'ops@example.test'}).includes('copilot'));
+ assert.ok(!workspaceAccountMenu({role:'support',email:'sup@example.test'}).includes('copilot'));
+ assert.ok(!workspaceAccountMenu({...admin,password_change_required:true}).includes('copilot'));
+});
+
+test('Copilot page context and MCP client presets cover post-install setup workflows',()=>{
+ const geoCtx=copilotPageContext(['admin','product','geo','prod-42'],'zh-CN');
+ assert.equal(geoCtx.product_id,'prod-42');
+ assert.equal(geoCtx.page_title,'产品 GEO 设置');
+ assert.ok(geoCtx.suggestions.some(s=>s.includes('llms.txt')||s.includes('GEO')));
+
+ const docCtx=copilotPageContext(['admin','documents'],'en');
+ assert.equal(docCtx.page_title,'文档管理');
+ assert.equal(docCtx.locale,'en');
+ const editor={querySelector:sel=>sel==='[data-doc-context]'?{dataset:{productId:'selected-product',contentLocale:'fr'}}:{value:'ja'}};
+ const selected=copilotPageContext(['admin','documents'],'en',editor);
+ assert.equal(selected.product_id,'selected-product');
+ assert.equal(selected.locale,'fr');
+ assert.equal(copilotPageContext(['admin','product','geo','prod-42'],'en',editor).locale,'ja');
+ assert.match(aiApprovalScopes.find(s=>s.id==='catalog_setup').description,/条款保存与发布/);
+
+ assert.equal(aiApprovalScopes.length,6);
+ assert.ok(mcpClientConfig('claude-code','https://store.example/mcp','tok_123').includes('"type": "http"'));
+ assert.ok(mcpClientConfig('codex','https://store.example/mcp','tok_123').includes('[mcp_servers.licentivo_launch]'));
 });

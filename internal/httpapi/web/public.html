@@ -1,24 +1,27 @@
 <!doctype html>
-<html lang="{{.Language}}" data-theme="{{.Site.Brand.Theme}}">
+<html lang="{{.Language}}" dir="{{.Dir}}" data-theme="{{.Site.Brand.Theme}}">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">
   <title>{{.SEO.Title}}</title><meta name="description" content="{{.SEO.Description}}">
   {{if .SEO.CompatibilityKeywords}}<meta name="keywords" content="{{.SEO.CompatibilityKeywords}}">{{end}}
   {{if .SEO.NoIndex}}<meta name="robots" content="noindex,follow">{{end}}
   <link rel="canonical" href="{{.SEO.Canonical}}">
+  {{if .GEOEnabled}}<link rel="alternate" type="text/markdown" title="LLMs Index" href="/llms.txt">{{end}}
   {{range .Links}}<link rel="alternate" hreflang="{{.Locale}}" href="{{.URL}}">{{end}}
   <meta property="og:type" content="website"><meta property="og:title" content="{{.SEO.Title}}"><meta property="og:description" content="{{.SEO.Description}}"><meta property="og:url" content="{{.SEO.Canonical}}">
   <meta name="twitter:card" content="{{if .SEO.ShareImageURL}}summary_large_image{{else}}summary{{end}}">
   {{if .SEO.ShareImageURL}}<meta property="og:image" content="{{.SEO.ShareImageURL}}"><meta name="twitter:image" content="{{.SEO.ShareImageURL}}">{{end}}
-  <link rel="stylesheet" href="/assets/app.css"><link rel="stylesheet" href="/assets/interface.css"><link rel="stylesheet" href="/assets/customers.css"><link rel="stylesheet" href="/assets/policies.css"><link rel="stylesheet" href="/assets/integration.css"><link rel="stylesheet" href="/assets/sales-seo.css">
+  <link rel="stylesheet" href="/assets/app.css"><link rel="stylesheet" href="/assets/interface.css"><link rel="stylesheet" href="/assets/customers.css"><link rel="stylesheet" href="/assets/mail-notifications.css"><link rel="stylesheet" href="/assets/policies.css"><link rel="stylesheet" href="/assets/integration.css"><link rel="stylesheet" href="/assets/sales-seo.css">
   {{if .JSONLD}}<script type="application/ld+json">{{.JSONLD}}</script>{{end}}
   <link rel="stylesheet" href="/assets/documents.css">
   <link rel="stylesheet" href="/assets/ai-workspace.css">
+  <link rel="stylesheet" href="/assets/theme.css">
+  <link rel="modulepreload" href="/assets/theme.js"><link rel="modulepreload" href="/assets/interface-locale.js"><link rel="modulepreload" href="/assets/public-routing.js"><link rel="modulepreload" href="/assets/storefront.js"><link rel="modulepreload" href="/assets/workspace.js">
   <script type="module" src="/assets/app.js"></script>
 </head>
 <body>
-  <a class="skip" href="#main">Skip to content</a>
-  <header class="site-header"><a class="brand" href="{{.Navigation .Home}}"><span class="mark" aria-hidden="true">L</span><span id="brand-name">{{.Site.Brand.Name}}</span></a><nav id="nav" aria-label="Navigation"><a href="{{.Navigation .Home}}">{{index .Site.UI "nav.products"}}</a><a href="{{.Navigation "/#/account"}}">{{index .Site.UI "nav.account"}}</a><a href="{{.Navigation "/#/login"}}">{{index .Site.UI "nav.login"}}</a></nav></header>
+  <a class="skip" href="#main">{{or (index .Site.UI "common.skip_content") "Skip to content"}}</a>
+  <header class="site-header"><a class="brand" href="{{.Navigation .Home}}"><span class="mark" aria-hidden="true">L</span><span id="brand-name">{{.Site.Brand.Name}}</span></a><nav id="nav" aria-label="Navigation"><a href="{{.Navigation .Home}}">{{index .Site.UI "nav.products"}}</a><a href="{{.Navigation "/#/account"}}">{{index .Site.UI "nav.account"}}</a><a href="{{.Navigation "/#/login"}}">{{index .Site.UI "nav.login"}}</a><button type="button" class="theme-control" data-action="cycle-color-mode" data-theme-control="true" aria-label="Dark mode"><svg class="theme-control-icon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2.2M12 19.8V22M4.93 4.93l1.56 1.56M17.51 17.51l1.56 1.56M2 12h2.2M19.8 12H22M4.93 19.07l1.56-1.56M17.51 6.49l1.56-1.56"></path></svg></button></nav></header>
   <div id="database-banner" class="database-banner" role="alert" hidden></div>
   <main id="main" tabindex="-1">
     {{if eq .Kind "home"}}
@@ -29,7 +32,7 @@
     {{if eq .Kind "product"}}
     <section class="hero{{if .Site.Product.Content.Screenshots}} has-showcase{{end}}"><div class="hero-copy"><h1>{{.Site.Product.Name}}</h1><p>{{.Site.Product.Content.Summary}}</p><div class="actions"><a class="button" href="{{.Navigation .DownloadURL}}">{{index .Site.UI "common.download"}}</a>{{if .Site.Product.DocumentGroups}}<a class="button secondary" href="{{.Navigation .DocsURL}}">{{index .Site.UI "product.help"}}</a>{{end}}</div></div>{{if .Site.Product.Content.Screenshots}}<aside class="product-showcase"><div class="showcase-chrome" aria-hidden="true"><span class="showcase-dots"><i></i><i></i><i></i></span><span class="showcase-caption">{{or (index .Site.Product.Content.Screenshots 0).Alt .Site.Product.Name}}</span></div><figure class="hero-screenshot-stage"><img src="{{(index .Site.Product.Content.Screenshots 0).URL}}" alt="{{or (index .Site.Product.Content.Screenshots 0).Alt .Site.Product.Name}}"></figure></aside>{{end}}</section>
     <section class="section"><h2>{{index .Site.UI "product.about"}}</h2><p class="public-content">{{.Site.Product.Content.Description}}</p><ul class="plan-features">{{range .Site.Product.Content.Features}}<li>{{.}}</li>{{end}}</ul></section>
-    <section class="section product-plans"><h2>{{index .Site.UI "section.plans"}}</h2><div class="grid cols-3">{{range .Plans}}<article class="card public-plan-card{{if .Featured}} featured{{end}}"><div class="plan-card-head"><h3>{{.Name}}</h3>{{if .Featured}}<span class="pill plan-featured-badge">{{or (index $.Site.UI "plans.recommended") "推荐套餐"}}</span>{{end}}</div><p>{{.Summary}}</p><p class="price">{{.Price}}</p><ul class="plan-features">{{range .Highlights}}<li>{{.}}</li>{{end}}</ul>{{if .CanBuy}}<a class="button" href="{{$.Navigation .BuyURL}}">{{index $.Site.UI "plans.choose"}}</a>{{end}}</article>{{end}}</div></section>
+    <section class="section product-plans"><h2>{{index .Site.UI "section.plans"}}</h2><div class="grid cols-3">{{range .Plans}}<article class="card public-plan-card{{if .Featured}} featured{{end}}"><div class="plan-card-head"><h3>{{.Name}}</h3>{{if .Featured}}<span class="pill plan-featured-badge">{{or (index $.Site.UI "plans.recommended") "Recommended"}}</span>{{end}}</div><p>{{.Summary}}</p><p class="price">{{.Price}}</p><ul class="plan-features">{{range .Highlights}}<li>{{.}}</li>{{end}}</ul>{{if .CanBuy}}<a class="button" href="{{$.Navigation .BuyURL}}">{{index $.Site.UI "plans.choose"}}</a>{{end}}</article>{{end}}</div></section>
     {{else if eq .Kind "download"}}
     <h1>{{index .Site.UI "common.download"}} · {{.Site.Product.Name}}</h1><div class="grid cols-3 section">{{range .Site.Product.Downloads}}<article class="card"><h2>{{.Platform}}</h2><p>{{.Version}}</p><a class="button" href="{{.URL}}">{{index $.Site.UI "common.download"}}</a>{{if .SHA256}}<p><code>{{.SHA256}}</code></p>{{end}}</article>{{end}}</div><p><a href="{{.Navigation .DocsURL}}">{{index .Site.UI "product.help"}}</a></p>
     {{else}}
@@ -37,9 +40,9 @@
     <div class="document-reader-layout"><aside class="document-reader-nav">
       {{range .Site.Product.DocumentGroups}}<div class="document-reader-group"><h2>{{.Title}}</h2>{{range .Articles}}<a href="{{$.Navigation (publicPath .ContentLocale "docs" $.Site.Product.Slug .Slug)}}">{{.Title}}</a>{{end}}</div>{{end}}
     </aside><article class="document-prose document-reader-article">{{if .DocumentTitle}}{{.DocumentHTML}}{{else}}{{range .Documents}}<h2><a href="{{$.Navigation .URL}}">{{.Title}}</a></h2>{{else}}<p>{{index .Site.UI "docs.empty"}}</p>{{end}}{{end}}</article>
-    {{if .DocHeadings}}<aside class="document-page-toc"><h2>{{or (index .Site.UI "docs.contents") "本页目录"}}</h2>{{range .DocHeadings}}<a href="#{{.ID}}" data-document-anchor="{{.ID}}">{{.Title}}</a>{{end}}</aside>{{end}}</div></section>
+    {{if .DocHeadings}}<aside class="document-page-toc"><h2>{{or (index .Site.UI "docs.contents") "On this page"}}</h2>{{range .DocHeadings}}<a href="#{{.ID}}" data-document-anchor="{{.ID}}">{{.Title}}</a>{{end}}</aside>{{end}}</div></section>
     {{end}}{{end}}
   </main>
-  <footer class="site-footer"><span id="footer-brand">{{.Site.Brand.SupportEmail}}</span><span class="footer-right"><span id="footer-policy-links" class="footer-policy-links"><a href="{{.Navigation "/#/policies/terms"}}">{{or (index .Site.UI "product.terms") "服务条款"}}</a><a href="{{.Navigation "/#/policies/refunds"}}">{{or (index .Site.UI "product.refunds") "退款政策"}}</a><a href="{{.Navigation "/#/policies/privacy"}}">{{or (index .Site.UI "product.privacy") "隐私告知"}}</a></span><a class="licentivo-badge" href="https://www.licentivo.com" target="_blank" rel="noopener noreferrer" aria-label="Licentivo: www.licentivo.com" title="Powered by Licentivo Launch"><span class="licentivo-badge-label">Licentivo</span><span class="licentivo-badge-domain">www.licentivo.com<img src="/assets/icons/external-link.svg" width="12" height="12" alt="" aria-hidden="true"></span></a></span></footer>
+  <footer class="site-footer"><span id="footer-brand">{{.Site.Brand.SupportEmail}}</span><span class="footer-right"><span id="footer-policy-links" class="footer-policy-links"><a href="{{.Navigation "/#/policies/terms"}}">{{or (index .Site.UI "product.terms") "Terms"}}</a><a href="{{.Navigation "/#/policies/refunds"}}">{{or (index .Site.UI "product.refunds") "Refunds"}}</a><a href="{{.Navigation "/#/policies/privacy"}}">{{or (index .Site.UI "product.privacy") "Privacy"}}</a></span><a class="licentivo-badge" href="https://www.licentivo.com" target="_blank" rel="noopener noreferrer" aria-label="Licentivo: www.licentivo.com" title="Powered by Licentivo Launch"><span class="licentivo-badge-label">Licentivo</span><span class="licentivo-badge-domain">www.licentivo.com<img src="/assets/icons/external-link.svg" width="12" height="12" alt="" aria-hidden="true"></span></a></span></footer>
   <div id="toast" role="status" aria-live="polite"></div>
 </body></html>

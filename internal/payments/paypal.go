@@ -312,6 +312,15 @@ func (p *PayPal) VerifyWebhook(ctx context.Context, headers http.Header, body []
 		}
 		verification[field] = headers.Get(header)
 	}
+	if headers.Get("Paypal-Auth-Algo") != "SHA256withRSA" {
+		return ports.VerifiedEvent{}, ErrVerification
+	}
+	if certURL, err := url.Parse(headers.Get("Paypal-Cert-Url")); err != nil || certURL.Scheme != "https" || certURL.Host == "" {
+		return ports.VerifiedEvent{}, ErrVerification
+	}
+	if sent, err := time.Parse(time.RFC3339, headers.Get("Paypal-Transmission-Time")); err != nil || sent.Before(time.Now().Add(-72*time.Hour)) || sent.After(time.Now().Add(5*time.Minute)) {
+		return ports.VerifiedEvent{}, ErrVerification
+	}
 	var result struct {
 		Status string `json:"verification_status"`
 	}

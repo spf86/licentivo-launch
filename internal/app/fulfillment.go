@@ -13,6 +13,13 @@ import (
 )
 
 func (s *Service) reconcilePayment(ctx context.Context, orderID string) error {
+	// A webhook and a scheduled check may arrive together. Serialize only that
+	// order, then re-read its payment before making any new provider call.
+	release, err := s.commerce.lockPayment(ctx, orderID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	var order storage.Order
 	var payment storage.Payment
 	var account storage.PaymentAccount
@@ -114,6 +121,9 @@ func sameTime(a, b *time.Time) bool {
 	return a.Equal(*b)
 }
 func (s *Service) failAuthorization(ctx context.Context, task storage.SyncTask, lease, code string, manual bool) error {
+	if ctx.Err() == nil {
+		s.commerce.failed(authorizationWorker)
+	}
 	state := "retrying"
 	if manual || task.Attempts >= 12 {
 		state = "manual_review"
@@ -132,74 +142,47 @@ func (s *Service) processOutstandingPayments(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		_ = s.reconcilePayment(ctx, payment.OrderID)
+		if paused, err := s.recoveryState(ctx); err != nil || paused {
+			return err
+		}
+		s.commerce.mark(reconciliationWorker, "running")
+		if err := s.reconcilePayment(ctx, payment.OrderID); err != nil && ctx.Err() == nil {
+			s.commerce.failed(reconciliationWorker)
+		}
 	}
 	return nil
 }
 
-func (s *Service) pruneExpiredAuthRecords(ctx context.Context) {
-	cutoff := now().Add(-7 * 24 * time.Hour)
-	_ = s.db.WithContext(ctx).Where("expires_at <= ?", cutoff).Limit(200).Delete(&storage.Session{}).Error
-	_ = s.db.WithContext(ctx).Where("expires_at <= ?", cutoff).Limit(200).Delete(&storage.EmailCredential{}).Error
-}
-
-func (s *Service) RunCommerce(ctx context.Context) {
-	timer := time.NewTicker(2 * time.Second)
-	defer timer.Stop()
-	lastHeartbeat := time.Time{}
-	lastPrune := time.Time{}
-	for {
+func (s *Service) deleteInBatches(ctx context.Context, model any, where string, args ...any) {
+	const batchSize, maxRows = 500, 20000
+	var deleted int64
+	for deleted < maxRows {
+		res := s.db.WithContext(ctx).Where(where, args...).Limit(batchSize).Delete(model)
+		if res.Error != nil || res.RowsAffected < batchSize {
+			return
+		}
+		deleted += res.RowsAffected
 		select {
 		case <-ctx.Done():
 			return
-		case <-timer.C:
-		}
-		if lastHeartbeat.IsZero() || now().Sub(lastHeartbeat) >= 15*time.Second {
-			at := now()
-			_ = s.db.WithContext(ctx).Model(&storage.RuntimeStatus{}).Where("id = ?", 1).Updates(map[string]any{"commerce_heartbeat": at, "updated_at": at}).Error
-			lastHeartbeat = at
-		}
-		if lastPrune.IsZero() || now().Sub(lastPrune) >= 10*time.Minute {
-			s.pruneExpiredAuthRecords(ctx)
-			lastPrune = now()
-		}
-		// Identity invalidation remains safe while financial recovery is under review.
-		for i := 0; i < 10; i++ {
-			handled, err := s.ProcessIdentityRevocation(ctx)
-			if err != nil || !handled {
-				break
-			}
-		}
-		if s.RecoveryRequired(ctx) {
-			continue
-		}
-		for i := 0; i < 3; i++ {
-			handled, err := s.ProcessTranslation(ctx)
-			if err != nil || !handled {
-				break
-			}
-		}
-		_ = s.queueLaunchMigrations(ctx)
-		_ = s.ProcessCoverageTransitions(ctx)
-		_ = s.ProcessRefunds(ctx)
-		for i := 0; i < 10; i++ {
-			handled, err := s.ProcessDeviceOperation(ctx)
-			if err != nil || !handled {
-				break
-			}
-		}
-		for i := 0; i < 10; i++ {
-			handled, err := s.ProcessPaymentEvent(ctx)
-			if err != nil || !handled {
-				break
-			}
-		}
-		_ = s.processOutstandingPayments(ctx)
-		for i := 0; i < 20; i++ {
-			handled, err := s.ProcessAuthorization(ctx)
-			if err != nil || !handled {
-				break
-			}
+		case <-time.After(25 * time.Millisecond):
 		}
 	}
+}
+
+func (s *Service) pruneExpiredAuthRecords(ctx context.Context) {
+	s.loginGuard.sweep()
+	at := now()
+	authCutoff := at.Add(-7 * 24 * time.Hour)
+	s.deleteInBatches(ctx, &storage.Session{}, "expires_at <= ?", authCutoff)
+	s.deleteInBatches(ctx, &storage.EmailCredential{}, "expires_at <= ?", authCutoff)
+
+	mailCutoff := at.Add(-30 * 24 * time.Hour)
+	s.deleteInBatches(ctx, &storage.EmailOutbox{}, "status IN ('sent','cancelled') AND created_at < ? AND (notification_key IS NULL OR reminder_end < ?)", mailCutoff, mailCutoff)
+
+	payloadCutoff := at.Add(-90 * 24 * time.Hour)
+	_ = s.db.WithContext(ctx).Model(&storage.PaymentEvent{}).
+		Where("status = 'processed' AND received_at < ? AND body_ciphertext IS NOT NULL", payloadCutoff).
+		Limit(500).
+		Update("body_ciphertext", nil).Error
 }

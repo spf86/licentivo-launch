@@ -2,17 +2,31 @@ package app
 
 import (
 	"context"
+	"strings"
+
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+
 	"licentivo-launch/internal/security"
 	"licentivo-launch/internal/storage"
-	"strings"
 )
 
 func (s *Service) RecoveryRequired(ctx context.Context) bool {
-	var v storage.InstanceSettings
-	return s.db.WithContext(ctx).First(&v, "id = 1").Error != nil || v.RecoveryRequired
+	required, err := s.recoveryState(ctx)
+	return err != nil || required
 }
+
+func (s *Service) recoveryState(ctx context.Context) (bool, error) {
+	// A restore can be initiated by another process. Never reuse a previous
+	// permission to run financial work, even during a brief database outage.
+	var v storage.InstanceSettings
+	err := s.db.WithContext(ctx).Select("recovery_required").First(&v, "id = 1").Error
+	if err != nil {
+		return false, err
+	}
+	return v.RecoveryRequired, nil
+}
+
 func (s *Service) FinishRecovery(ctx context.Context, p Principal, password, reason string) error {
 	if !p.IsAdmin() {
 		return ErrForbidden

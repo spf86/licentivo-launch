@@ -68,6 +68,76 @@ func (s *Service) queueMailRecord(tx *gorm.DB, message queuedMail, priority int)
 	return tx.Create(&storage.EmailOutbox{ID: id, Ciphertext: sealed, Status: "pending", Priority: priority, AvailableAt: at, CreatedAt: at}).Error
 }
 
+type mailSenderCacheKey struct {
+	provider   string
+	from       string
+	host       string
+	port       string
+	username   string
+	encryption string
+	secretID   string
+	updatedAt  time.Time
+}
+
+type cachedMailSenderState struct {
+	mu     sync.Mutex
+	key    mailSenderCacheKey
+	sender mailer.Sender
+}
+
+func (s *Service) mailWorkPending(ctx context.Context) bool {
+	at := now()
+	var ready int
+	if s.db.WithContext(ctx).Raw("SELECT 1 FROM email_outboxes WHERE status IN ('pending','retrying') AND available_at <= ? LIMIT 1", at).Scan(&ready).Error == nil && ready == 1 {
+		return true
+	}
+	if s.db.WithContext(ctx).Raw("SELECT 1 FROM email_outboxes WHERE status = 'running' AND lease_until < ? LIMIT 1", at).Scan(&ready).Error == nil && ready == 1 {
+		return true
+	}
+	return false
+}
+
+func (s *Service) cachedMailSender(ctx context.Context) (mailer.Sender, error) {
+	if s.config.MailFactory != nil {
+		return s.configuredMailSender(ctx)
+	}
+	var saved storage.MailSettings
+	err := s.db.WithContext(ctx).First(&saved, "id = ? AND enabled = true", mailSettingsID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, ErrStorage
+	}
+	key := mailSenderCacheKey{
+		provider:   saved.Provider,
+		from:       saved.From,
+		host:       saved.Host,
+		port:       saved.Port,
+		username:   saved.Username,
+		encryption: saved.Encryption,
+		secretID:   saved.CredentialSecretID,
+		updatedAt:  saved.UpdatedAt,
+	}
+	s.mailSender.mu.Lock()
+	if s.mailSender.sender != nil && s.mailSender.key == key {
+		sender := s.mailSender.sender
+		s.mailSender.mu.Unlock()
+		return sender, nil
+	}
+	s.mailSender.mu.Unlock()
+
+	sender, err := s.configuredMailSender(ctx)
+	if err != nil || sender == nil {
+		return sender, err
+	}
+	s.mailSender.mu.Lock()
+	s.mailSender.key = key
+	s.mailSender.sender = sender
+	s.mailSender.mu.Unlock()
+	return sender, nil
+}
+
 func (s *Service) RunMail(ctx context.Context) {
 	// Scan independently: a large, low-priority scan must not hold up the
 	// existing authentication mail sender.
@@ -92,7 +162,10 @@ func (s *Service) RunMail(ctx context.Context) {
 			_ = s.db.WithContext(ctx).Model(&storage.RuntimeStatus{}).Where("id = ?", 1).Updates(map[string]any{"mail_heartbeat": at, "updated_at": at}).Error
 			lastHeartbeat = at
 		}
-		activeSender, err := s.configuredMailSender(ctx)
+		if !s.mailWorkPending(ctx) {
+			continue
+		}
+		activeSender, err := s.cachedMailSender(ctx)
 		if err != nil || activeSender == nil {
 			continue
 		}

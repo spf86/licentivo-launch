@@ -110,12 +110,14 @@ func (s *Service) ProcessPaymentEvent(ctx context.Context) (handled bool, proces
 	}
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		at := now()
-		// Older receipts used MySQL's clock for both initial timestamps. They
-		// are ready on arrival even when that clock was ahead of the worker.
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
+		// Order all eligible receipts together. New traffic must not starve
+		// expired leases or retries. A first receipt stamped by a fast DB
+		// clock is due immediately, but subsequent backoffs are authoritative.
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
 			Where(`(status = 'pending' AND (available_at <= ? OR (attempts = 0 AND available_at = received_at)))
 				OR (status = 'running' AND lease_until < ?)`, at, at).
-			Order("received_at,id").First(&row).Error; err != nil {
+			Order("received_at,id").First(&row).Error
+		if err != nil {
 			return err
 		}
 		row.Attempts++

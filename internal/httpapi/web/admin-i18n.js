@@ -90,22 +90,74 @@ patterns.push(
  [/^已读取 (\d+) 个产品、(\d+) 个可用策略。选择策略后，价格类型和授权信息会自动匹配。$/,'Catalog loaded: $1 products, $2 available policies. Selecting a policy matches pricing and licensing settings automatically.'],
  [/^每个套餐先选择所属软件产品。套餐名称请使用 (.+)；保存后会自动翻译。编辑会创建新版本，旧价格不会被改写。$/,'Choose a product for each plan. Enter plan names in $1; translations are generated after saving. Editing creates a new version and preserves previous prices.'],
  [/^重试失败邮件（(\d+)）$/,'Retry failed emails ($1)'],
- [/^待发送 (\d+) 封。测试成功表示邮件服务已接收，请同时检查收件箱。$/,'$1 emails queued. A successful test confirms provider acceptance; also check the inbox.']
+ [/^待发送 (\d+) 封。测试成功表示邮件服务已接收，请同时检查收件箱。$/,'$1 emails queued. A successful test confirms provider acceptance; also check the inbox.'],
+ [/^共 (\d+) 笔订单$/,'$1 orders'],
+ [/^已选 (\d+) \/ (\d+)$/,'Selected $1 / $2']
 );
+Object.assign(en,{
+ '工作台':'Workspace','文档管理':'Documents','新建产品':'New product','使用外部软件下载地址':'External installer download URL',
+ '完成外部服务配置后，将套餐发布到正式环境':'Publish plans to live after configuring external services',
+ 'AI 助手':'AI assistant','AI 任务中心':'AI tasks','AI 任务列表':'Task list','AI 定时任务':'Scheduled tasks','AI 模型配置':'Model settings','AI 操作记录':'AI audit log','MCP 接入':'MCP access',
+ '外观':'Appearance','跟随系统':'System','浅色':'Light','暗夜':'Dark','灰蓝':'Gray-blue','浅色模式':'Light mode','暗夜模式':'Dark mode','灰蓝模式':'Gray-blue mode',
+ '生成式引擎 (GEO)':'Generative Engine (GEO)','AI 副驾':'AI Copilot','打开 AI 副驾':'Open AI Copilot','收起 AI 副驾':'Close AI Copilot',
+ '日期范围':'Date range','更多筛选':'More filters','没有符合条件的订单，可调整搜索条件。':'No orders match these filters.','可搜索全部历史订单。订单固定关联购买时的产品和套餐版本。':'Search all historical orders. Orders remain bound to the product and plan version at purchase.',
+ '搜索订单':'Search orders','订单编号、客户邮箱或产品名称':'Order ID, customer email, or product name','环境':'Environment','仅待核对':'Needs review only','核对所选付款':'Reconcile selected','核对付款':'Reconcile','产品与套餐 / 订单编号':'Product & plan / Order ID','类型':'Type'
+});
+const translationCache=new Map();
+const translatedTextNodes=new WeakMap();
 function translate(value,locale='en'){
- const trim=value.trim(),localized=interfaceText(trim,locale);
- if(localized!==trim)return value.replace(trim,localized);
- if(!locale.startsWith('en'))return value;
- if(en[trim])return value.replace(trim,en[trim]);
- for(const [pattern,replacement]of patterns)if(pattern.test(trim))return value.replace(trim,trim.replace(pattern,replacement));
- return value;
+ const trim=value.trim();if(!trim)return value;
+ const cacheKey=locale+'\0'+trim;
+ let mapped=translationCache.get(cacheKey);
+ if(mapped===undefined){
+  const localized=interfaceText(trim,locale);
+  if(localized!==trim)mapped=localized;
+  else if(!String(locale).toLowerCase().startsWith('zh')){
+   if(en[trim])mapped=en[trim];
+   else{for(const [pattern,replacement]of patterns)if(pattern.test(trim)){mapped=trim.replace(pattern,replacement);break}}
+  }
+  if(mapped===undefined)mapped=trim;
+  if(translationCache.size>4000)translationCache.clear();
+  translationCache.set(cacheKey,mapped);
+ }
+ return mapped===trim?value:value.replace(trim,mapped);
+}
+const ADMIN_SURFACE_SELECTOR='.workspace,.sidebar,.workspace-account,.mobile-workspace-bar';
+function translateSurface(surface,locale){
+ const walker=document.createTreeWalker(surface,NodeFilter.SHOW_TEXT);let node;
+ while((node=walker.nextNode())){
+  const current=node.nodeValue;
+  if(!current||!current.trim())continue;
+  const memo=translatedTextNodes.get(node);
+  if(memo&&memo.locale===locale&&memo.value===current)continue;
+  const parent=node.parentElement;
+  if(!parent||parent.closest('script,style,textarea,code,[data-user-content]'))continue;
+  if(parent.closest('td')&&!parent.closest('button,a,.pill,label,summary,.order-status,.customer-sync,[colspan]'))continue;
+  const next=translate(current,locale);
+  if(next!==current)node.nodeValue=next;
+  translatedTextNodes.set(node,{locale,value:node.nodeValue});
+ }
+ const elements=surface.matches?.('[placeholder],[aria-label],[data-label],[title]')?[surface,...surface.querySelectorAll('[placeholder],[aria-label],[data-label],[title]')]:surface.querySelectorAll?.('[placeholder],[aria-label],[data-label],[title]')||[];
+ for(const element of elements)for(const attr of ['placeholder','aria-label','data-label','title']){const value=element.getAttribute(attr);if(value){const translated=translate(value,locale);if(translated!==value)element.setAttribute(attr,translated)}}
+}
+export function translateAdminNodes(nodes,locale){
+ if(!locale||locale==='zh-CN')return;
+ const targets=new Set();
+ for(const raw of nodes){
+  if(!raw||!raw.isConnected)continue;
+  if(raw.nodeType===3){
+   const parent=raw.parentElement;
+   if(parent?.closest(ADMIN_SURFACE_SELECTOR))targets.add(parent);
+   continue;
+  }
+  if(raw.nodeType!==1)continue;
+  if(raw.matches(ADMIN_SURFACE_SELECTOR)||raw.closest(ADMIN_SURFACE_SELECTOR))targets.add(raw);
+  else for(const child of raw.querySelectorAll(ADMIN_SURFACE_SELECTOR))targets.add(child);
+ }
+ for(const target of targets)translateSurface(target,locale);
 }
 export function translateAdmin(root,locale){
  if(!locale||locale==='zh-CN')return;
- const surfaces=[...root.querySelectorAll('.workspace,.sidebar,.workspace-account,.mobile-workspace-bar')];
- for(const surface of surfaces){
-  const walker=document.createTreeWalker(surface,NodeFilter.SHOW_TEXT);let node;
-  while((node=walker.nextNode())){const parent=node.parentElement;if(!parent||parent.closest('script,style,textarea,code,[data-user-content]'))continue;if(parent.closest('td')&&!parent.closest('button,a,.pill,label,summary,.order-status,.customer-sync'))continue;const next=translate(node.nodeValue,locale);if(next!==node.nodeValue)node.nodeValue=next}
-  for(const element of [surface,...surface.querySelectorAll('[placeholder],[aria-label],[data-label]')])for(const attr of ['placeholder','aria-label','data-label']){const value=element.getAttribute(attr);if(value){const translated=translate(value,locale);if(translated!==value)element.setAttribute(attr,translated)}}
- }
+ const surfaces=[...root.querySelectorAll(ADMIN_SURFACE_SELECTOR)];
+ for(const surface of surfaces)translateSurface(surface,locale);
 }

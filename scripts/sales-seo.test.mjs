@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {salesCSV,salesCSVCell} from '../internal/httpapi/web/sales-analytics.js';
 import {keywordList,seoPreview,seoKeywordExamples} from '../internal/httpapi/web/seo-settings.js';
+import {geoLineList,geoFAQList,geoPreview} from '../internal/httpapi/web/geo-settings.js';
 
 test('sales export escapes spreadsheet formulas and retains integer minor units',()=>{
  assert.equal(salesCSVCell('=HYPERLINK("https://invalid")'),'"\'=HYPERLINK(""https://invalid"")"');
@@ -24,4 +25,52 @@ test('SEO previews use per-page overrides then product and global defaults',()=>
  const preview=seoPreview(view,{});assert.equal(preview.title,'My App | My Store');assert.equal(preview.description,'App summary');assert.equal(preview.url,'https://store.example/en/products/my-app');
  assert.equal(seoPreview(view,{title:'Custom',canonical_path:'/en/app'}).url,'https://store.example/en/app');
  assert.deepEqual(keywordList('export, reports， export\nsoftware'),['export','reports','software']);
+});
+
+test('saved GEO previews follow the generated index and draft previews omit excluded pages',()=>{
+ const view={llms_preview:'Generated price and published pages',products:[
+  {name:'Restricted',slug:'private-page',include_in_llms:true,excluded_reason:'noindex'},
+  {name:'Fallback',slug:'fallback',include_in_llms:true,excluded_reason:'untranslated'},
+  {name:'Visible',slug:'visible',include_in_llms:true},
+ ]};
+ assert.equal(geoPreview(view,{},true),view.llms_preview);
+ assert.equal(geoPreview({...view,excluded_reason:'noindex'},{},true,'en'),'Indexing disabled for this language');
+ const draft=geoPreview(view,{});
+ assert.ok(draft.includes('Visible'));
+ assert.doesNotMatch(draft,/Restricted|Fallback/);
+});
+
+test('GEO line lists, FAQs, and live llms.txt preview format site and product metadata cleanly',()=>{
+ assert.deepEqual(geoLineList(' Fact A \n\nFact B\r\nFact A '),['Fact A','Fact B']);
+ assert.deepEqual(geoFAQList([{question:' Q1 ',answer:' A1 '},{question:' ',answer:''}]),[{question:'Q1',answer:'A1'}]);
+ const siteView={
+  locale:'en',
+  public_url:'https://store.example',
+  brand:{name:'Acme Software',description:'Cross-platform developer tools'},
+  products:[{id:'p1',name:'Acme Studio',slug:'acme-studio',include_in_llms:true},{id:'p2',name:'Hidden',slug:'hidden',include_in_llms:false}],
+ };
+ const siteLLMs=geoPreview(siteView,{
+  markdown_mirrors:true,
+  summary:'Official storefront for Acme Software with instant license activation.',
+  facts:['Supports Windows, macOS, and Linux','Offline signed activation'],
+  faqs:[{question:'How do I activate?',answer:'Sign in inside the app.'}],
+  official_links:['https://github.com/acme'],
+ });
+ assert.ok(siteLLMs.includes('# Acme Software'));
+ assert.ok(siteLLMs.includes('> Official storefront for Acme Software with instant license activation.'));
+ assert.ok(siteLLMs.includes('[Acme Studio](https://store.example/en/products/acme-studio.md)'));
+ assert.ok(!siteLLMs.includes('hidden'));
+ assert.ok(siteLLMs.includes('https://store.example/llms-full.txt'));
+ assert.ok(siteLLMs.includes('https://github.com/acme'));
+
+ const prodLLMs=geoPreview({...siteView,site:{markdown_mirrors:true},product:{name:'Acme Studio',slug:'acme-studio',content:{summary:'Fast IDE'}}},{
+  include_in_llms:true,
+  application_category:'DeveloperApplication',
+  target_audience:'Go and Rust developers',
+  facts:['Zero-latency search'],
+  faqs:[{question:'Does it work offline?',answer:'Yes, up to 30 days per lease.'}],
+ });
+ assert.ok(prodLLMs.includes('Category: DeveloperApplication'));
+ assert.ok(prodLLMs.includes('Target audience: Go and Rust developers'));
+ assert.ok(prodLLMs.includes('Does it work offline?'));
 });

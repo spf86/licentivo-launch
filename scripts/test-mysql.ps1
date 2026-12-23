@@ -154,7 +154,7 @@ try {
     Push-Location -LiteralPath $taskRoot
     try {
 		if($SkipTests){$taskTestExit=0}else{
-            $taskRequiredTests = @('TestExpiryRemindersDatabase','TestExpiryReminderHTTPPermissionsAndQuotaContract','TestQueuedCredentialMail','TestAIAdminWorkflow','TestDocumentManagementHTTPAndSEO')
+            $taskRequiredTests = @('TestExpiryRemindersDatabase','TestExpiryReminderHTTPPermissionsAndQuotaContract','TestQueuedCredentialMail','TestAIAdminWorkflow','TestDocumentManagementHTTPAndSEO','TestAIStorefrontChanges','TestRecoveryAndPaymentQueue','TestProductUploadRoundTrip','TestApplicationFlows','TestPurchaseSnapshotBridge')
             $taskRequiredPassed = @{}
             $taskTestLog = Join-Path $taskRun 'tests.jsonl'
             go test ./cmd/... ./internal/... ./pkg/... -count=1 -json | Tee-Object -FilePath $taskTestLog | ForEach-Object {

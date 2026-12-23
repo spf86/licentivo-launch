@@ -28,5 +28,15 @@ func (a *application) registerSalesSEO(mux *http.ServeMux) {
 		}
 		return a.service.SaveSEOSettings(r.Context(), p, in)
 	})
+	a.route(mux, "GET /api/v1/admin/geo", true, 0, func(w http.ResponseWriter, r *http.Request, p app.Principal) (any, error) {
+		return a.service.GEOSettings(r.Context(), p, r.URL.Query().Get("product_id"), r.URL.Query().Get("locale"))
+	})
+	a.route(mux, "PUT /api/v1/admin/geo", true, 0, func(w http.ResponseWriter, r *http.Request, p app.Principal) (any, error) {
+		var in app.GEOInput
+		if err := input(w, r, &in); err != nil {
+			return nil, err
+		}
+		return a.service.SaveGEOSettings(r.Context(), p, in)
+	})
 	a.registerPublicStorefront(mux)
 }

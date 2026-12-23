@@ -457,7 +457,7 @@ func (s *Service) publishExternalPlan(ctx context.Context, p Principal, candidat
 		if err := tx.Model(&version).Where("published_at IS NULL").Update("published_at", at).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&plan).Update("status", "published").Error; err != nil {
+		if err := markPlanPublished(tx, &plan, env); err != nil {
 			return err
 		}
 		return audit(tx, p.User.ID, "plan.publish_"+env, "plan", plan.ID, CustomLicensing)

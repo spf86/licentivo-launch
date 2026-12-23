@@ -67,6 +67,9 @@ func (s *Service) ProcessIdentityRevocation(ctx context.Context) (bool, error) {
 		return false, databaseError(err)
 	}
 	fail := func(code string, manual bool) (bool, error) {
+		if ctx.Err() == nil {
+			s.commerce.failed(identityWorker)
+		}
 		state := "retrying"
 		if manual || row.Attempts >= 12 {
 			state = "manual_review"

@@ -141,6 +141,11 @@ func RestoreSnapshot(ctx context.Context, db *gorm.DB, snap Snapshot) error {
 		if err := tx.Model(&EmailCredential{}).Where("used_at IS NULL").Update("used_at", at).Error; err != nil {
 			return err
 		}
+		if tx.Migrator().HasTable(&DataMigration{}) {
+			if err := tx.Where("1 = 1").Delete(&DataMigration{}).Error; err != nil {
+				return err
+			}
+		}
 		// Keep payment, refund and authorization facts intact. The merchant must
 		// reconcile transactions after the backup timestamp before resuming workers.
 		return tx.Model(&InstanceSettings{}).Where("id = 1").Update("recovery_required", true).Error

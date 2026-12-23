@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"licentivo-launch/internal/domain"
 	"licentivo-launch/internal/ports"
@@ -77,8 +78,14 @@ func TestPayPalReversalKeepsCaptureIDAndBindsOriginalMerchant(t *testing.T) {
 		}
 	})
 	headers := http.Header{}
-	for _, key := range []string{"Paypal-Auth-Algo", "Paypal-Cert-Url", "Paypal-Transmission-Id", "Paypal-Transmission-Sig", "Paypal-Transmission-Time"} {
-		headers.Set(key, "fixture")
+	for key, val := range map[string]string{
+		"Paypal-Auth-Algo":         "SHA256withRSA",
+		"Paypal-Cert-Url":          "https://cert.invalid/cert",
+		"Paypal-Transmission-Id":   "fixture",
+		"Paypal-Transmission-Sig":  "fixture",
+		"Paypal-Transmission-Time": time.Now().UTC().Format(time.RFC3339),
+	} {
+		headers.Set(key, val)
 	}
 	body := []byte(`{"id":"evt_fixture","event_type":"PAYMENT.CAPTURE.REVERSED","create_time":"2026-10-16T01:00:00Z","resource":{"id":"capture_fixture","amount":{"currency_code":"USD","value":"10.00"},"supplementary_data":{"related_ids":{"order_id":"order_fixture"}}}}`)
 	event, err := p.VerifyWebhook(context.Background(), headers, body)

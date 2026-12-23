@@ -37,14 +37,26 @@ export function storefrontURL(parts,locale){
  const query=locales.includes(String(locale).toLowerCase())?preview:languageSearch(locale,true);
  return '/'+query+'#/'+parts.join('/');
 }
+function rewriteAnchor(link,locale){
+ const href=link.getAttribute('href')||'';
+ if(!href.startsWith('#/'))return;
+ const parts=href.slice(2).split('/');
+ try{
+  if(pathLocale()||!locales.includes(String(locale).toLowerCase())||publicRouteURL(parts,locale))
+   link.setAttribute('href',storefrontURL(parts,locale));
+ }catch{}
+}
 export function updatePublicLinks(root,locale){
  const brand=root.querySelector('.site-header .brand');if(brand)brand.setAttribute('href',storefrontURL(['home'],locale));
- for(const link of root.querySelectorAll('a[href^="#/"]')){
-  const parts=link.getAttribute('href').slice(2).split('/');
-  try{
-   if(pathLocale()||!locales.includes(String(locale).toLowerCase())||publicRouteURL(parts,locale))
-    link.setAttribute('href',storefrontURL(parts,locale));
-  }catch{continue}
+ for(const link of root.querySelectorAll('a[href^="#/"]'))rewriteAnchor(link,locale);
+}
+export function updatePublicLinksIn(nodes,locale){
+ for(const node of nodes){
+  if(!node||node.nodeType!==1||!node.isConnected)continue;
+  if(node.matches('.site-header .brand'))node.setAttribute('href',storefrontURL(['home'],locale));
+  if(node.matches('a[href^="#/"]'))rewriteAnchor(node,locale);
+  const brand=node.querySelector?.('.site-header .brand');if(brand)brand.setAttribute('href',storefrontURL(['home'],locale));
+  for(const link of node.querySelectorAll?.('a[href^="#/"]')||[])rewriteAnchor(link,locale);
  }
 }
 export function migratePublicHash(locale){

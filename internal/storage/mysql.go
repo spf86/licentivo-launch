@@ -31,7 +31,7 @@ func mysqlConfiguration(dsn string) (*mysql.Config, error) {
 		return nil, errors.New("invalid LAUNCH_DATABASE_DSN or missing database name")
 	}
 	cfg.ParseTime, cfg.Loc, cfg.MultiStatements = true, time.UTC, false
-	cfg.Timeout, cfg.ReadTimeout, cfg.WriteTimeout = 3*time.Second, 5*time.Second, 5*time.Second
+	cfg.Timeout, cfg.ReadTimeout, cfg.WriteTimeout = 3*time.Second, 30*time.Second, 30*time.Second
 	// Set the connection charset explicitly as well as the table charset. Keep
 	// an explicitly selected collation; the driver validates its compatibility.
 	if err := cfg.Apply(mysql.Charset("utf8mb4", cfg.Collation)); err != nil {
@@ -41,6 +41,7 @@ func mysqlConfiguration(dsn string) (*mysql.Config, error) {
 		cfg.Params = map[string]string{}
 	}
 	cfg.Params["time_zone"] = "'+00:00'"
+	cfg.Params["innodb_lock_wait_timeout"] = "10"
 	return cfg, nil
 }
 
@@ -149,6 +150,9 @@ func Initialize(ctx context.Context, db *gorm.DB) error {
 		return ErrUnavailable
 	}
 	if err := db.WithContext(ctx).Set("gorm:table_options", "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin").AutoMigrate(models()...); err != nil {
+		return ErrSchema
+	}
+	if err := db.WithContext(ctx).Set("gorm:table_options", "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin").AutoMigrate(&DataMigration{}); err != nil {
 		return ErrSchema
 	}
 	if err := ensurePaymentReversalStatus(db.WithContext(ctx)); err != nil {

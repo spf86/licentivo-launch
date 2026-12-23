@@ -158,7 +158,7 @@ func (s *Service) aiChildReceipts(ctx context.Context, t storage.AITask, ids []s
 func validAIApprovalScopes(scopes []string) bool {
 	seen := map[string]bool{}
 	for _, s := range scopes {
-		if seen[s] || !slices.Contains([]string{"document_drafts", "product_drafts", "seo"}, s) {
+		if seen[s] || !slices.Contains([]string{"document_drafts", "documents_publish", "product_drafts", "catalog_setup", "plan_setup", "seo"}, s) {
 			return false
 		}
 		seen[s] = true
@@ -177,18 +177,57 @@ func aiAutoApproves(t storage.AITask, in aiProposal) bool {
 	if turn.GrantStarted > 0 && time.Since(time.Unix(turn.GrantStarted, 0)) > 24*time.Hour {
 		return false
 	}
+	hasScope := func(scope string) bool { return slices.Contains(turn.AutoApprove, scope) }
 	switch in.Action {
-	case "save_seo":
-		return slices.Contains(turn.AutoApprove, "seo")
+	case "save_seo", "save_geo", "batch_save_seo_geo":
+		return hasScope("seo")
+	case "save_brand", "set_default_product", "save_download", "save_policy":
+		return hasScope("catalog_setup")
 	case "save_product":
+		if hasScope("catalog_setup") {
+			var args aiProductChange
+			return ai.Decode(in.Arguments, &args) == nil && args.Status != "archived"
+		}
 		var args aiProductChange
-		return slices.Contains(turn.AutoApprove, "product_drafts") && ai.Decode(in.Arguments, &args) == nil && args.ID == "" && args.Status == "draft"
+		return hasScope("product_drafts") && ai.Decode(in.Arguments, &args) == nil && args.ID == "" && (args.Status == "draft" || args.Status == "")
 	case "create_document":
+		if hasScope("documents_publish") {
+			return true
+		}
 		var args aiCreateDocumentInput
-		return slices.Contains(turn.AutoApprove, "document_drafts") && ai.Decode(in.Arguments, &args) == nil && !args.Publish
+		return hasScope("document_drafts") && ai.Decode(in.Arguments, &args) == nil && !args.Publish
+	case "batch_create_documents":
+		if hasScope("documents_publish") {
+			return true
+		}
+		var args aiBatchDocumentsInput
+		if !hasScope("document_drafts") || ai.Decode(in.Arguments, &args) != nil {
+			return false
+		}
+		for _, item := range args.Articles {
+			if item.Publish {
+				return false
+			}
+		}
+		return true
 	case "change_document":
 		var args aiDocumentChange
-		return slices.Contains(turn.AutoApprove, "document_drafts") && ai.Decode(in.Arguments, &args) == nil && slices.Contains([]string{"create_article", "save_article"}, args.Command.Action)
+		if ai.Decode(in.Arguments, &args) != nil {
+			return false
+		}
+		if hasScope("documents_publish") {
+			return !slices.Contains([]string{"delete_group", "delete_article"}, args.Command.Action)
+		}
+		return hasScope("document_drafts") && slices.Contains([]string{"create_group", "rename_group", "create_article", "save_article"}, args.Command.Action)
+	case "save_plan":
+		var args aiPlanChange
+		return hasScope("plan_setup") && ai.Decode(in.Arguments, &args) == nil &&
+			(args.PublishEnvironment == "" || args.PublishEnvironment == "sandbox")
+	case "save_mapping", "refresh_licentivo_catalog":
+		return hasScope("plan_setup")
+	case "publish_plan":
+		var args aiTarget
+		return hasScope("plan_setup") && ai.Decode(in.Arguments, &args) == nil && args.Environment == "sandbox"
 	}
 	return false
 }

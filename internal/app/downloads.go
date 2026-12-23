@@ -126,6 +126,31 @@ func validateDownloadSHA256(value string) ([]byte, error) {
 	return decoded, nil
 }
 
+func (s *Service) productDownloadViewsMap(ctx context.Context, productIDs []string) (map[string][]ProductDownloadView, error) {
+	grouped := make(map[string][]ProductDownloadView, len(productIDs))
+	if len(productIDs) == 0 {
+		return grouped, nil
+	}
+	var rows []storage.ProductDownload
+	if err := s.db.WithContext(ctx).Where("product_id IN ?", productIDs).Order("product_id,FIELD(platform,'windows','macos','ios','android'),created_at").Find(&rows).Error; err != nil {
+		return nil, ErrStorage
+	}
+	for _, row := range rows {
+		grouped[row.ProductID] = append(grouped[row.ProductID], productDownloadView(row))
+	}
+	return grouped, nil
+}
+
+func attachDownloadsFromMap(view *ProductView, grouped map[string][]ProductDownloadView) {
+	downloads := grouped[view.ID]
+	if len(downloads) == 0 && view.Content.DownloadURL != "" {
+		downloads = []ProductDownloadView{{Platform: "universal", Source: "external", Version: view.Content.Version, URL: view.Content.DownloadURL}}
+	} else if downloads == nil {
+		downloads = []ProductDownloadView{}
+	}
+	view.Downloads = downloads
+}
+
 func (s *Service) attachProductDownloads(ctx context.Context, view *ProductView) error {
 	downloads, err := s.productDownloadViews(ctx, view.ID)
 	if err != nil {

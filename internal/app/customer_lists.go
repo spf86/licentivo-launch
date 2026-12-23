@@ -89,7 +89,7 @@ func (s *Service) searchCustomerOrders(ctx context.Context, ownerID string, in A
 	if err = query().Count(&out.Total).Error; err != nil {
 		return out, ErrStorage
 	}
-	if err = query().Select("o.id,o.product_id,p.name AS product_name,p.slug AS product_slug,o.plan_version_id,pl.name AS plan_name,pv.version AS plan_version,o.action,o.status,o.currency,o.amount_minor,o.purchased_periods AS purchase_periods,o.created_at,o.paid_at,o.environment").Order("o.created_at DESC,o.id DESC").Limit(limit).Offset(in.Offset).Scan(&out.Items).Error; err != nil {
+	if err = query().Select("o.id,o.product_id,p.name AS product_name,p.slug AS product_slug,o.plan_version_id,COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(o.price_snapshot, '$.plan_name')),''), pl.name) AS plan_name,pv.version AS plan_version,o.action,o.status,o.currency,o.amount_minor,o.purchased_periods AS purchase_periods,o.created_at,o.paid_at,o.environment").Order("o.created_at DESC,o.id DESC").Limit(limit).Offset(in.Offset).Scan(&out.Items).Error; err != nil {
 		return out, ErrStorage
 	}
 	return out, nil

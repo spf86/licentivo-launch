@@ -73,7 +73,7 @@ func TestLaunchAccountLogoutRecovery(t *testing.T) {
 		t.Fatal(storeErr)
 	}
 	var runtime *fakeRuntime
-	account, err := NewApplication(Config{Origin: server.URL, ProductID: testProduct, Environment: "sandbox", AllowLocalHTTP: true, Store: store, CacheDir: t.TempDir(), RuntimeFactory: func(c RuntimeConfig) (Runtime, error) {
+	account, err := NewApplication(Config{Origin: server.URL, ProductID: testProduct, Environment: "sandbox", AllowLocalHTTP: true, Store: store, CacheDir: t.TempDir(), AccountStateDir: t.TempDir(), RuntimeFactory: func(c RuntimeConfig) (Runtime, error) {
 		runtime = &fakeRuntime{path: c.CachePath}
 		return runtime, nil
 	}})

@@ -72,7 +72,10 @@ func TestOfficialSDKAccountExchangeAndLogout(t *testing.T) {
 	}))
 	defer merchant.Close()
 	var path string
-	app, e := launchclient.NewApplication(launchclient.Config{Origin: merchant.URL, ProductID: product, Environment: "sandbox", AllowLocalHTTP: true, CacheDir: t.TempDir(), RuntimeFactory: func(c launchclient.RuntimeConfig) (launchclient.Runtime, error) {
+	tempUserCache := t.TempDir()
+	t.Setenv("LocalAppData", tempUserCache)
+	t.Setenv("XDG_CACHE_HOME", tempUserCache)
+	app, e := launchclient.NewApplication(launchclient.Config{Origin: merchant.URL, ProductID: product, Environment: "sandbox", AllowLocalHTTP: true, CacheDir: t.TempDir(), AccountStateDir: t.TempDir(), RuntimeFactory: func(c launchclient.RuntimeConfig) (launchclient.Runtime, error) {
 		path = c.CachePath
 		return launchclient.NewRuntime(launchclient.ProductConfig{BaseURL: licensing.URL, ProductID: remote, TrustedKeys: map[string]string{keyID: base64.RawURLEncoding.EncodeToString(key.Public().(ed25519.PublicKey))}, AllowHTTP: true}, c)
 	}})

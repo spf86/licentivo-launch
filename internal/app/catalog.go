@@ -112,10 +112,32 @@ type PlanSnapshot struct {
 	OfflineSummary   string             `json:"offline_summary"`
 }
 type PlanMarketing struct {
-	Summary    string   `json:"summary"`
-	Highlights []string `json:"highlights"`
-	Featured   bool     `json:"featured,omitempty"`
+	Sales      *planSales `json:"sales,omitempty"`
+	Summary    string     `json:"summary"`
+	Highlights []string   `json:"highlights"`
+	Featured   bool       `json:"featured,omitempty"`
 }
+
+// These settings belong to a published version. Keep the original plan row
+// as the fallback for versions created before these snapshots existed.
+type planSales struct {
+	Name          string `json:"name"`
+	AllowPurchase bool   `json:"allow_purchase"`
+	AllowRenewal  bool   `json:"allow_renewal"`
+}
+
+func versionMarketing(plan *storage.Plan, version storage.PlanVersion) PlanMarketing {
+	var m PlanMarketing
+	if len(version.Marketing) > 0 && json.Unmarshal(version.Marketing, &m) != nil {
+		plan.AllowPurchase, plan.AllowRenewal = false, false
+		return PlanMarketing{}
+	}
+	if m.Sales != nil {
+		plan.Name, plan.AllowPurchase, plan.AllowRenewal = m.Sales.Name, m.Sales.AllowPurchase, m.Sales.AllowRenewal
+	}
+	return m
+}
+
 type PurchaseOption struct {
 	Periods     uint64 `json:"periods"`
 	AmountMinor int64  `json:"amount_minor"`
@@ -283,6 +305,14 @@ func (s *Service) Site(ctx context.Context, environment, productSlug, requestedL
 	if environment != "live" && environment != "sandbox" {
 		return SiteView{}, ErrInvalid
 	}
+	cacheKey := siteCacheKey{env: environment, slug: productSlug, locale: canonicalLocale(requestedLocale)}
+	if cached, ok := s.publicCache.get(cacheKey); ok {
+		return cached, nil
+	}
+	var cacheGen uint64
+	if s.publicCache != nil {
+		cacheGen = s.publicCache.gen.Load()
+	}
 	var settings storage.InstanceSettings
 	if err := s.db.WithContext(ctx).First(&settings, "id = ?", 1).Error; err != nil {
 		return SiteView{}, ErrStorage
@@ -294,14 +324,14 @@ func (s *Service) Site(ctx context.Context, environment, productSlug, requestedL
 	if policyErr != nil {
 		return view, policyErr
 	}
-	mailRequired, err := emailVerificationRequired(s.db.WithContext(ctx))
-	if err != nil {
-		return view, err
+	var mailRow storage.MailSettings
+	mailErr := s.db.WithContext(ctx).First(&mailRow, "id = ? AND enabled = true", mailSettingsID).Error
+	if mailErr != nil && !errors.Is(mailErr, gorm.ErrRecordNotFound) {
+		return view, ErrStorage
 	}
-	view.EmailVerificationRequired = mailRequired
-	view.MailEnabled, err = s.mailConfigured(ctx)
-	if err != nil {
-		return view, err
+	if mailErr == nil {
+		view.MailEnabled = true
+		view.EmailVerificationRequired = !mailRow.SkipEmailVerification
 	}
 	if json.Unmarshal(settings.Brand, &view.Brand) != nil {
 		return view, ErrStorage
@@ -328,14 +358,20 @@ func (s *Service) Site(ctx context.Context, environment, productSlug, requestedL
 	if err := s.db.WithContext(ctx).Where("status = 'published'").Order("created_at,id").Find(&products).Error; err != nil {
 		return view, ErrStorage
 	}
+	productIDs := make([]string, 0, len(products))
+	for _, product := range products {
+		productIDs = append(productIDs, product.ID)
+	}
+	downloadsByProduct, err := s.productDownloadViewsMap(ctx, productIDs)
+	if err != nil {
+		return view, err
+	}
 	selected := -1
 	for _, product := range products {
 		var content ProductContent
 		_ = json.Unmarshal(product.Content, &content)
 		productView := ProductView{ID: product.ID, Name: product.Name, Slug: product.Slug, Status: product.Status, Content: content}
-		if err := s.attachProductDownloads(ctx, &productView); err != nil {
-			return view, err
-		}
+		attachDownloadsFromMap(&productView, downloadsByProduct)
 		if translated, ok := s.localizedProductView(ctx, productView, locale, source); ok {
 			productView = translated
 		} else if productSlug == "" || product.Slug == productSlug {
@@ -360,6 +396,7 @@ func (s *Service) Site(ctx context.Context, environment, productSlug, requestedL
 		selected = 0
 	}
 	if selected < 0 {
+		s.publicCache.put(cacheKey, view, cacheGen)
 		return view, nil
 	}
 	view.Product = &view.Products[selected]
@@ -367,38 +404,65 @@ func (s *Service) Site(ctx context.Context, environment, productSlug, requestedL
 	if err := s.db.WithContext(ctx).Where("environment = ?", environment).Order("published_at").Find(&publications).Error; err != nil {
 		return view, ErrStorage
 	}
-	for _, publication := range publications {
-		var plan storage.Plan
-		var version storage.PlanVersion
-		if err := s.db.WithContext(ctx).First(&plan, "id = ? AND product_id = ? AND status = 'published'", publication.PlanID, view.Product.ID).Error; err != nil {
-			continue
+	if len(publications) > 0 {
+		planIDs := make([]string, 0, len(publications))
+		versionIDs := make([]string, 0, len(publications))
+		for _, pub := range publications {
+			planIDs = append(planIDs, pub.PlanID)
+			versionIDs = append(versionIDs, pub.VersionID)
 		}
-		if err := s.db.WithContext(ctx).First(&version, "id = ? AND plan_id = ?", publication.VersionID, plan.ID).Error; err != nil {
+		var publishedPlans []storage.Plan
+		if err := s.db.WithContext(ctx).Where("id IN ? AND product_id = ? AND status = 'published'", planIDs, view.Product.ID).Find(&publishedPlans).Error; err != nil {
 			return view, ErrStorage
 		}
-		v := planView(plan, version)
-		if translated, ok := s.localizedPlanView(ctx, v, locale, source); ok {
-			v = translated
-		} else {
-			view.TranslationReady = false
+		plansByID := make(map[string]storage.Plan, len(publishedPlans))
+		for _, plan := range publishedPlans {
+			plansByID[plan.ID] = plan
 		}
-		v.Published = true
-		v.PreviewOnly = publication.PreviewOnly
-		binding, bindingErr := s.productLicensing(s.db.WithContext(ctx), plan.ProductID, environment)
-		if bindingErr != nil {
-			return view, ErrStorage
+		if len(plansByID) > 0 {
+			var versions []storage.PlanVersion
+			if err := s.db.WithContext(ctx).Where("id IN ?", versionIDs).Find(&versions).Error; err != nil {
+				return view, ErrStorage
+			}
+			versionsByID := make(map[string]storage.PlanVersion, len(versions))
+			for _, ver := range versions {
+				versionsByID[ver.ID] = ver
+			}
+			binding, bindingErr := s.productLicensing(s.db.WithContext(ctx), view.Product.ID, environment)
+			if bindingErr != nil {
+				return view, ErrStorage
+			}
+			for _, publication := range publications {
+				plan, ok := plansByID[publication.PlanID]
+				if !ok {
+					continue
+				}
+				version, ok := versionsByID[publication.VersionID]
+				if !ok || version.PlanID != plan.ID {
+					return view, ErrStorage
+				}
+				v := planView(plan, version)
+				if translated, ok := s.localizedPlanView(ctx, v, locale, source); ok {
+					v = translated
+				} else {
+					view.TranslationReady = false
+				}
+				v.Published = true
+				v.PreviewOnly = publication.PreviewOnly
+				if binding.Provider == CustomLicensing {
+					v.Snapshot.LicenseModel = "external"
+					v.Snapshot.MaxDevices = 0
+					v.Snapshot.Features = []string{}
+					v.Snapshot.OfflineMode = "external"
+				}
+				if !publication.PreviewOnly && v.AllowPurchase {
+					view.SalesEnabled = true
+				}
+				view.Plans = append(view.Plans, v)
+			}
 		}
-		if binding.Provider == CustomLicensing {
-			v.Snapshot.LicenseModel = "external"
-			v.Snapshot.MaxDevices = 0
-			v.Snapshot.Features = []string{}
-			v.Snapshot.OfflineMode = "external"
-		}
-		if !publication.PreviewOnly && plan.AllowPurchase {
-			view.SalesEnabled = true
-		}
-		view.Plans = append(view.Plans, v)
 	}
+	s.publicCache.put(cacheKey, view, cacheGen)
 	return view, nil
 }
 
@@ -421,7 +485,7 @@ func (s *Service) saveBrand(ctx context.Context, p Principal, in Brand, patch *B
 	if !p.IsAdmin() {
 		return ErrForbidden
 	}
-	return databaseError(s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := databaseError(s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if patch != nil {
 			var settings storage.InstanceSettings
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("brand").First(&settings, "id = ?", 1).Error; err != nil {
@@ -469,6 +533,10 @@ func (s *Service) saveBrand(ctx context.Context, p Principal, in Brand, patch *B
 		}
 		return audit(tx, p.User.ID, "brand.save", "instance", "1", "")
 	}))
+	if err == nil {
+		s.InvalidatePublicCache()
+	}
+	return err
 }
 
 func (s *Service) SaveProduct(ctx context.Context, p Principal, in ProductView) (ProductView, error) {
@@ -636,6 +704,7 @@ func (s *Service) SaveProduct(ctx context.Context, p Principal, in ProductView) 
 	if err != nil {
 		return ProductView{}, databaseError(err)
 	}
+	s.InvalidatePublicCache()
 	in.ID = product.ID
 	return in, nil
 }
@@ -644,7 +713,7 @@ func (s *Service) SetDefaultProduct(ctx context.Context, p Principal, productID 
 	if !p.CanManage() {
 		return ErrForbidden
 	}
-	return databaseError(s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := databaseError(s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var product storage.Product
 		if err := tx.First(&product, "id = ?", productID).Error; err != nil {
 			return err
@@ -657,6 +726,10 @@ func (s *Service) SetDefaultProduct(ctx context.Context, p Principal, productID 
 		}
 		return audit(tx, p.User.ID, "product.set_default", "product", productID, "")
 	}))
+	if err == nil {
+		s.InvalidatePublicCache()
+	}
+	return err
 }
 
 func (s *Service) AdminCatalog(ctx context.Context, p Principal) (map[string]any, error) {
@@ -681,14 +754,20 @@ func (s *Service) AdminCatalog(ctx context.Context, p Principal) (map[string]any
 	if err := s.db.WithContext(ctx).Order("created_at,id").Find(&products).Error; err != nil {
 		return nil, ErrStorage
 	}
+	productIDs := make([]string, 0, len(products))
+	for _, product := range products {
+		productIDs = append(productIDs, product.ID)
+	}
+	downloadsByProduct, err := s.productDownloadViewsMap(ctx, productIDs)
+	if err != nil {
+		return nil, err
+	}
 	productViews := make([]ProductView, 0, len(products))
 	for _, product := range products {
 		var content ProductContent
 		_ = json.Unmarshal(product.Content, &content)
 		view := ProductView{ID: product.ID, Name: product.Name, Slug: product.Slug, Status: product.Status, Content: content}
-		if err := s.attachProductDownloads(ctx, &view); err != nil {
-			return nil, err
-		}
+		attachDownloadsFromMap(&view, downloadsByProduct)
 		productViews = append(productViews, view)
 		if settings.DefaultProductID != nil && product.ID == *settings.DefaultProductID {
 			result["product"] = view
@@ -700,16 +779,38 @@ func (s *Service) AdminCatalog(ctx context.Context, p Principal) (map[string]any
 		return nil, ErrStorage
 	}
 	views := make([]PlanView, 0, len(plans))
-	for _, plan := range plans {
-		var version storage.PlanVersion
-		if err := s.db.WithContext(ctx).Where("plan_id = ?", plan.ID).Order("version DESC").First(&version).Error; err != nil {
+	if len(plans) > 0 {
+		var latestVersions []storage.PlanVersion
+		if err := s.db.WithContext(ctx).Raw(`SELECT pv.* FROM plan_versions pv
+			JOIN (SELECT plan_id, MAX(version) AS max_version FROM plan_versions GROUP BY plan_id) latest
+			ON latest.plan_id = pv.plan_id AND latest.max_version = pv.version`).Scan(&latestVersions).Error; err != nil {
 			return nil, ErrStorage
 		}
-		v := planView(plan, version)
-		var published int64
-		_ = s.db.WithContext(ctx).Model(&storage.PlanPublication{}).Where("version_id = ?", version.ID).Count(&published).Error
-		v.Published = published > 0
-		views = append(views, v)
+		latestByPlan := make(map[string]storage.PlanVersion, len(latestVersions))
+		versionIDs := make([]string, 0, len(latestVersions))
+		for _, ver := range latestVersions {
+			latestByPlan[ver.PlanID] = ver
+			versionIDs = append(versionIDs, ver.ID)
+		}
+		publishedSet := make(map[string]bool, len(versionIDs))
+		if len(versionIDs) > 0 {
+			var publishedIDs []string
+			if err := s.db.WithContext(ctx).Model(&storage.PlanPublication{}).Where("version_id IN ?", versionIDs).Distinct().Pluck("version_id", &publishedIDs).Error; err != nil {
+				return nil, ErrStorage
+			}
+			for _, id := range publishedIDs {
+				publishedSet[id] = true
+			}
+		}
+		for _, plan := range plans {
+			version, ok := latestByPlan[plan.ID]
+			if !ok {
+				return nil, ErrStorage
+			}
+			v := planView(plan, version)
+			v.Published = publishedSet[version.ID]
+			views = append(views, v)
+		}
 	}
 	result["plans"] = views
 	return result, nil
@@ -717,9 +818,8 @@ func (s *Service) AdminCatalog(ctx context.Context, p Principal) (map[string]any
 
 func planView(plan storage.Plan, version storage.PlanVersion) PlanView {
 	var snapshot PlanSnapshot
-	var marketing PlanMarketing
 	_ = json.Unmarshal(version.EntitlementSnapshot, &snapshot)
-	_ = json.Unmarshal(version.Marketing, &marketing)
+	marketing := versionMarketing(&plan, version)
 	if marketing.Highlights == nil {
 		marketing.Highlights = []string{}
 	}
@@ -822,9 +922,6 @@ func (s *Service) SavePlan(ctx context.Context, p Principal, in PlanView) (PlanV
 				return problem(409, "VERSION_CONFLICT", "套餐已被更新，请刷新后重新编辑")
 			}
 			next = previous.Version + 1
-			if err := tx.Model(&plan).Updates(map[string]any{"name": in.Name, "allow_purchase": in.AllowPurchase, "allow_renewal": in.AllowRenewal}).Error; err != nil {
-				return err
-			}
 		}
 		id, err := newID()
 		if err != nil {
@@ -832,11 +929,10 @@ func (s *Service) SavePlan(ctx context.Context, p Principal, in PlanView) (PlanV
 		}
 		snapshotBytes := marshal(snapshot)
 		sum := sha256.Sum256(snapshotBytes)
-		version = storage.PlanVersion{ID: id, PlanID: plan.ID, ProductID: plan.ProductID, Version: next, Currency: in.Currency, AmountMinor: in.AmountMinor, PurchaseType: in.PurchaseType, TermUnit: in.TermUnit, TermCount: in.TermCount, EntitlementSnapshot: snapshotBytes, Marketing: marshal(PlanMarketing{Summary: in.Summary, Highlights: in.Highlights, Featured: in.Featured}), PurchaseOptions: marshal(in.PurchaseOptions), SnapshotHash: sum[:], PermanentUpgradeMinor: in.PermanentUpgradeMinor}
+		version = storage.PlanVersion{ID: id, PlanID: plan.ID, ProductID: plan.ProductID, Version: next, Currency: in.Currency, AmountMinor: in.AmountMinor, PurchaseType: in.PurchaseType, TermUnit: in.TermUnit, TermCount: in.TermCount, EntitlementSnapshot: snapshotBytes, Marketing: marshal(PlanMarketing{Sales: &planSales{Name: in.Name, AllowPurchase: in.AllowPurchase, AllowRenewal: in.AllowRenewal}, Summary: in.Summary, Highlights: in.Highlights, Featured: in.Featured}), PurchaseOptions: marshal(in.PurchaseOptions), SnapshotHash: sum[:], PermanentUpgradeMinor: in.PermanentUpgradeMinor}
 		if err := tx.Create(&version).Error; err != nil {
 			return err
 		}
-		plan.Name, plan.AllowPurchase, plan.AllowRenewal = in.Name, in.AllowPurchase, in.AllowRenewal
 		if err := s.enqueuePlanVersions(tx, plan, sourceLocale(tx), false); err != nil {
 			return err
 		}
@@ -845,9 +941,7 @@ func (s *Service) SavePlan(ctx context.Context, p Principal, in PlanView) (PlanV
 	if err != nil {
 		return PlanView{}, databaseError(err)
 	}
-	plan.Name = in.Name
-	plan.AllowPurchase = in.AllowPurchase
-	plan.AllowRenewal = in.AllowRenewal
+	s.InvalidatePublicCache()
 	return planView(plan, version), nil
 }
 
@@ -868,7 +962,11 @@ func (s *Service) PublishPlan(ctx context.Context, p Principal, planID, versionI
 		return databaseError(bindingErr)
 	}
 	if binding.Provider == CustomLicensing {
-		return s.publishExternalPlan(ctx, p, candidate, environment)
+		err := s.publishExternalPlan(ctx, p, candidate, environment)
+		if err == nil {
+			s.InvalidatePublicCache()
+		}
+		return err
 	}
 	var mapping storage.PlanLicenseMapping
 	var connection storage.LicentivoConnection
@@ -893,7 +991,7 @@ func (s *Service) PublishPlan(ctx context.Context, p Principal, planID, versionI
 	if environment == "live" && previewOnly {
 		return problem(409, "SALES_CONNECTION_REQUIRED", "正式发布前，请配置正式收款，并为套餐选择可自动发放的 Licentivo 授权")
 	}
-	return databaseError(s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := databaseError(s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var plan storage.Plan
 		if _, err := lockProviderSettings(tx, "SHARE"); err != nil {
 			return err
@@ -939,7 +1037,7 @@ func (s *Service) PublishPlan(ctx context.Context, p Principal, planID, versionI
 		if err := tx.Model(&version).Where("published_at IS NULL").Update("published_at", at).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&plan).Update("status", "published").Error; err != nil {
+		if err := markPlanPublished(tx, &plan, environment); err != nil {
 			return err
 		}
 		action := "plan.publish_preview"
@@ -950,13 +1048,31 @@ func (s *Service) PublishPlan(ctx context.Context, p Principal, planID, versionI
 		}
 		return audit(tx, p.User.ID, action, "plan", planID, "")
 	}))
+	if err == nil {
+		s.InvalidatePublicCache()
+	}
+	return err
+}
+
+func markPlanPublished(tx *gorm.DB, plan *storage.Plan, environment string) error {
+	// Publishing to sandbox must not reopen an archived live offer.
+	if environment == "sandbox" && plan.Status == "archived" {
+		var live int64
+		if err := tx.Model(&storage.PlanPublication{}).Where("plan_id = ? AND environment = 'live'", plan.ID).Count(&live).Error; err != nil {
+			return err
+		}
+		if live > 0 {
+			return problem(409, "PLAN_ARCHIVED", "该套餐的正式版本已下架，请使用新套餐进行测试")
+		}
+	}
+	return tx.Model(plan).Update("status", "published").Error
 }
 
 func (s *Service) ArchivePlan(ctx context.Context, p Principal, id string) error {
 	if !p.CanManage() {
 		return ErrForbidden
 	}
-	return databaseError(s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := databaseError(s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&storage.Plan{}).Where("id = ?", id).Updates(map[string]any{"status": "archived", "allow_purchase": false})
 		if result.Error != nil {
 			return result.Error
@@ -966,6 +1082,10 @@ func (s *Service) ArchivePlan(ctx context.Context, p Principal, id string) error
 		}
 		return audit(tx, p.User.ID, "plan.archive", "plan", id, "")
 	}))
+	if err == nil {
+		s.InvalidatePublicCache()
+	}
+	return err
 }
 
 type Dashboard struct {
@@ -995,62 +1115,58 @@ func (s *Service) Dashboard(ctx context.Context, p Principal) (Dashboard, error)
 		return Dashboard{}, err
 	}
 	v := Dashboard{MailConfigured: mailConfigured, ServerTime: now()}
-	if s.db.WithContext(ctx).Model(&storage.User{}).
-		Where("NOT EXISTS (SELECT 1 FROM staff_accounts WHERE staff_accounts.user_id = users.id)").
-		Count(&v.Users).Error != nil {
+	type dashboardCounts struct {
+		Users               int64 `gorm:"column:users"`
+		Orders              int64 `gorm:"column:orders"`
+		PendingMail         int64 `gorm:"column:pending_mail"`
+		FailedMail          int64 `gorm:"column:failed_mail"`
+		Products            int64 `gorm:"column:products"`
+		Licensing           int64 `gorm:"column:licensing"`
+		Mappings            int64 `gorm:"column:mappings"`
+		SandboxPayments     int64 `gorm:"column:sandbox_payments"`
+		LivePayments        int64 `gorm:"column:live_payments"`
+		Translation         int64 `gorm:"column:translation"`
+		LivePlans           int64 `gorm:"column:live_plans"`
+		ExternalConnections int64 `gorm:"column:external_connections"`
+		ExternalMappings    int64 `gorm:"column:external_mappings"`
+	}
+	var c dashboardCounts
+	if err := s.db.WithContext(ctx).Raw(`SELECT
+		(SELECT COUNT(*) FROM users u WHERE NOT EXISTS (SELECT 1 FROM staff_accounts sa WHERE sa.user_id = u.id)) AS users,
+		(SELECT COUNT(*) FROM orders WHERE environment = 'live') AS orders,
+		(SELECT COUNT(*) FROM email_outboxes WHERE status IN ('pending','running','retrying')) AS pending_mail,
+		(SELECT COUNT(*) FROM email_outboxes WHERE status = 'manual_review') AS failed_mail,
+		(SELECT COUNT(*) FROM products WHERE status = 'published') AS products,
+		(SELECT COUNT(*) FROM licentivo_connections) AS licensing,
+		(SELECT COUNT(*) FROM plan_license_mappings) AS mappings,
+		(SELECT COUNT(*) FROM payment_accounts WHERE environment = 'sandbox' AND enabled = true) AS sandbox_payments,
+		(SELECT COUNT(*) FROM payment_accounts WHERE environment = 'live' AND enabled = true) AS live_payments,
+		(SELECT COUNT(*) FROM translation_settings) AS translation,
+		(SELECT COUNT(*) FROM plan_publications WHERE environment = 'live' AND preview_only = false) AS live_plans,
+		(SELECT COUNT(*) FROM external_licensing_connections WHERE last_check_error IS NULL) AS external_connections,
+		(SELECT COUNT(*) FROM external_plan_mappings) AS external_mappings`).Scan(&c).Error; err != nil {
 		return v, ErrStorage
 	}
-	queries := []struct {
-		model any
-		where string
-		count *int64
-	}{{&storage.Order{}, "environment = 'live'", &v.Orders}, {&storage.EmailOutbox{}, "status IN ('pending','running','retrying')", &v.PendingMail}, {&storage.EmailOutbox{}, "status = 'manual_review'", &v.FailedMail}}
-	for _, query := range queries {
-		if s.db.WithContext(ctx).Model(query.model).Where(query.where).Count(query.count).Error != nil {
-			return v, ErrStorage
-		}
-	}
-	counts := map[string]int64{}
-	checks := []struct {
-		key   string
-		model any
-		where string
-	}{
-		{"products", &storage.Product{}, "status = 'published'"},
-		{"licensing", &storage.LicentivoConnection{}, "1 = 1"},
-		{"mappings", &storage.PlanLicenseMapping{}, "1 = 1"},
-		{"sandbox_payments", &storage.PaymentAccount{}, "environment = 'sandbox' AND enabled = true"},
-		{"live_payments", &storage.PaymentAccount{}, "environment = 'live' AND enabled = true"},
-		{"translation", &storage.TranslationSettings{}, "1 = 1"},
-		{"live_plans", &storage.PlanPublication{}, "environment = 'live' AND preview_only = false"},
-	}
-	for _, check := range checks {
-		var count int64
-		if s.db.WithContext(ctx).Model(check.model).Where(check.where).Count(&count).Error != nil {
-			return v, ErrStorage
-		}
-		counts[check.key] = count
-	}
-	licenseReady := counts["licensing"] > 0 && counts["mappings"] > 0
-	var externalConnections, externalMappings int64
-	if s.db.WithContext(ctx).Model(&storage.ExternalLicensingConnection{}).Where("last_check_error IS NULL").Count(&externalConnections).Error != nil || s.db.WithContext(ctx).Model(&storage.ExternalPlanMapping{}).Count(&externalMappings).Error != nil {
-		return v, ErrStorage
-	}
+	v.Users = c.Users
+	v.Orders = c.Orders
+	v.PendingMail = c.PendingMail
+	v.FailedMail = c.FailedMail
+	licenseReady := c.Licensing > 0 && c.Mappings > 0
 	selectedProvider, err := s.activeLicensingProvider(s.db.WithContext(ctx))
 	if err != nil {
 		return v, ErrStorage
 	}
 	if selectedProvider == CustomLicensing {
-		licenseReady = externalConnections > 0 && externalMappings > 0
+		licenseReady = c.ExternalConnections > 0 && c.ExternalMappings > 0
 	}
 	v.Readiness = []ReadinessItem{
-		{Key: "product", Label: "公开产品", Ready: counts["products"] > 0, Detail: "发布至少一个带介绍和下载信息的软件产品", Target: "#/admin/product"},
+		{Key: "product", Label: "公开产品", Ready: c.Products > 0, Detail: "发布至少一个带介绍和下载信息的软件产品", Target: "#/admin/product"},
 		{Key: "mail", Label: "邮件（可选）", Ready: true, Detail: "未启用邮件时允许直接注册；需要邮件时可配置 Resend 或 SMTP", Target: "#/admin/settings/mail"},
 		{Key: "licensing", Label: "授权服务", Ready: licenseReady, Detail: "配置 Licentivo 或自定义授权服务，并完成商品套餐映射", Target: "#/admin/settings/licensing"},
-		{Key: "sandbox_payment", Label: "测试收款", Ready: counts["sandbox_payments"] > 0, Detail: "配置支付渠道，并完成一次测试付款和退款", Target: "#/admin/settings/payments"},
-		{Key: "translation", Label: "DeepL 多语言", Ready: counts["translation"] > 0, Detail: "连接 DeepL，自动生成其余九种语言", Target: "#/admin/settings"},
-		{Key: "live_payment", Label: "正式收款", Ready: counts["live_payments"] > 0, Detail: "验证并保存正式收款凭证和 Webhook", Target: "#/admin/settings"},
-		{Key: "live_plan", Label: "正式套餐", Ready: counts["live_plans"] > 0, Detail: "完成外部服务配置后，将套餐发布到正式环境", Target: "#/admin/plans"},
+		{Key: "sandbox_payment", Label: "测试收款", Ready: c.SandboxPayments > 0, Detail: "配置支付渠道，并完成一次测试付款和退款", Target: "#/admin/settings/payments"},
+		{Key: "translation", Label: "DeepL 多语言", Ready: c.Translation > 0, Detail: "连接 DeepL，自动生成其余九种语言", Target: "#/admin/settings"},
+		{Key: "live_payment", Label: "正式收款", Ready: c.LivePayments > 0, Detail: "验证并保存正式收款凭证和 Webhook", Target: "#/admin/settings"},
+		{Key: "live_plan", Label: "正式套餐", Ready: c.LivePlans > 0, Detail: "完成外部服务配置后，将套餐发布到正式环境", Target: "#/admin/plans"},
 	}
 	return v, nil
 }

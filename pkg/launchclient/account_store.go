@@ -12,12 +12,16 @@ import (
 // independent of CacheDir: applications sharing a vault may use different
 // Licentivo cache directories. No licensing files are read or changed here.
 func (a *Application) lockAccount(ctx context.Context) (func(), error) {
-	root, err := os.UserCacheDir()
-	if err != nil {
-		return nil, err
+	stateRoot := a.config.AccountStateDir
+	if stateRoot == "" {
+		root, err := os.UserCacheDir()
+		if err != nil {
+			return nil, err
+		}
+		stateRoot = filepath.Join(root, "LicentivoLaunch")
 	}
-	root = filepath.Join(root, "LicentivoLaunch", "account-locks", "go")
-	if err = ProtectDirectory(root); err != nil {
+	root := filepath.Join(stateRoot, "account-locks", "go")
+	if err := ProtectDirectory(root); err != nil {
 		return nil, err
 	}
 	return lockAccountFile(ctx, filepath.Join(root, hashScope(a.key)+".lock"))
@@ -33,11 +37,15 @@ func (a *Application) queueKey() string { return a.key + "\naccount-logout-queue
 // Contains no bearer or licensing data. An immutable, session-specific intent
 // also survives a vault outage or a lifecycle-lock timeout.
 func (a *Application) intentPath(token string) (string, error) {
-	root, err := os.UserCacheDir()
-	if err != nil {
-		return "", err
+	stateRoot := a.config.AccountStateDir
+	if stateRoot == "" {
+		root, err := os.UserCacheDir()
+		if err != nil {
+			return "", err
+		}
+		stateRoot = filepath.Join(root, "LicentivoLaunch")
 	}
-	return filepath.Join(root, "LicentivoLaunch", "account-intents", "go", hashScope(a.key)+"."+hashScope(token)+".signedout"), nil
+	return filepath.Join(stateRoot, "account-intents", "go", hashScope(a.key)+"."+hashScope(token)+".signedout"), nil
 }
 func (a *Application) rememberIntent(token string) error {
 	if token == "" {

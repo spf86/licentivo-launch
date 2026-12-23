@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -135,5 +137,72 @@ func TestClientIPRespectsTrustedProxiesAndLimiterEvictsOldestWindow(t *testing.T
 	}
 	if !lim.allow("legitimate-new-client", 5, time.Minute) {
 		t.Fatal("full limiter failed closed for a new client instead of evicting the earliest window")
+	}
+}
+
+func TestStaticAssetsSupportGzipAndImmutableVersionedCaching(t *testing.T) {
+	h := Handler(Options{})
+	req := httptest.NewRequest("GET", "/assets/app.js", nil)
+	req.Header.Set("Accept-Encoding", "br, gzip;q=0.9")
+	res := httptest.NewRecorder()
+	h.ServeHTTP(res, req)
+	if res.Code != http.StatusOK || res.Header().Get("Content-Encoding") != "gzip" || !strings.Contains(res.Header().Get("Vary"), "Accept-Encoding") {
+		t.Fatalf("expected gzip asset response, got status=%d encoding=%q vary=%q", res.Code, res.Header().Get("Content-Encoding"), res.Header().Get("Vary"))
+	}
+	etagGz := res.Header().Get("ETag")
+	if !strings.HasSuffix(etagGz, `-gz"`) {
+		t.Fatalf("expected -gz ETag suffix, got %q", etagGz)
+	}
+	zr, err := gzip.NewReader(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := io.ReadAll(zr)
+	_ = zr.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := assets.ReadFile("web/app.js")
+	if err != nil || string(decoded) != string(raw) {
+		t.Fatal("gzipped asset payload did not match embedded source")
+	}
+
+	reval := httptest.NewRequest("GET", "/assets/app.js", nil)
+	reval.Header.Set("Accept-Encoding", "gzip")
+	reval.Header.Set("If-None-Match", etagGz)
+	revalRes := httptest.NewRecorder()
+	h.ServeHTTP(revalRes, reval)
+	if revalRes.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 for matching gzip ETag, got %d", revalRes.Code)
+	}
+
+	entry := buildAssetCatalog()["app.js"]
+	verReq := httptest.NewRequest("GET", "/assets/app.js?v="+entry.version, nil)
+	verRes := httptest.NewRecorder()
+	h.ServeHTTP(verRes, verReq)
+	if !strings.Contains(verRes.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("expected immutable Cache-Control on versioned asset, got %q", verRes.Header().Get("Cache-Control"))
+	}
+}
+
+func TestRateLimiterGroupsIPv6SubnetsAndProtectsBlockedKeys(t *testing.T) {
+	if rateKey("2001:db8:abcd:1234::1") != rateKey("2001:db8:abcd:1234:ffff::99") {
+		t.Fatal("IPv6 addresses in the same /64 did not share rateKey")
+	}
+	var lim limiter
+	blockedKey := "login|198.51.100.77"
+	for i := 0; i < 3; i++ {
+		if !lim.allow(blockedKey, 3, time.Minute) {
+			t.Fatalf("unexpected block at attempt %d", i)
+		}
+	}
+	if lim.allow(blockedKey, 3, time.Minute) {
+		t.Fatal("expected key to be blocked")
+	}
+	for i := 0; i < 20000; i++ {
+		lim.allow(fmt.Sprintf("spray-%d", i), 5, time.Minute)
+	}
+	if lim.allow(blockedKey, 3, time.Minute) {
+		t.Fatal("key spray evicted an actively rate-limited key")
 	}
 }

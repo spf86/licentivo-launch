@@ -261,7 +261,22 @@ func (s *Service) scanExpiryReminders(ctx context.Context, at time.Time) error {
 		if err := s.db.WithContext(ctx).Select("id").Where("environment='live' AND status='active' AND manual_hold=false AND id>?", last).Order("id").Limit(100).Find(&rows).Error; err != nil {
 			return databaseError(err)
 		}
+		previewSettings, settingsErr := readExpiryReminderSettings(s.db.WithContext(ctx))
+		if settingsErr != nil {
+			return databaseError(settingsErr)
+		}
+		if !previewSettings.Enabled {
+			return nil
+		}
 		for _, row := range rows {
+			// Evaluate read-only first so active entitlements far from expiry
+			// are not locked with FOR UPDATE every hour.
+			previewState, previewErr := s.expiryDeliveryState(s.db.WithContext(ctx), row.ID, previewSettings, at)
+			if previewErr == nil {
+				if !previewState.Enabled || previewState.Details.EndsAt == nil || eligibleExpiryReminder(previewSettings.ReminderDays, *previewState.Details.EndsAt, at) == 0 {
+					continue
+				}
+			}
 			err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 				var entitlement storage.Entitlement
 				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&entitlement, "id=?", row.ID).Error; err != nil {

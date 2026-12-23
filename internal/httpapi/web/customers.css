@@ -10,8 +10,9 @@
 .customer-table-wrap{border:1px solid var(--line);border-radius:7px;overflow-x:auto;width:100%}
 .customer-table{width:100%;min-width:880px;table-layout:fixed;border:0;border-collapse:collapse;margin:0}
 .customer-col-email{width:27%}.customer-col-plan{width:20%}.customer-col-date{width:17%}.customer-col-status{width:10%}.customer-col-action{width:9%}
-.customer-table th,.customer-table td{white-space:normal;overflow-wrap:anywhere;padding:19px 16px;text-align:left;border-bottom:1px solid var(--line);vertical-align:middle}
+.customer-table th,.customer-table td{white-space:normal;overflow-wrap:anywhere;padding:19px 16px;text-align:start;border-bottom:1px solid var(--line);vertical-align:middle}
 .customer-table th{background:#f7f9f8;color:var(--muted);font-size:13px;font-weight:600;padding-block:15px}
+.customer-table>thead th:first-child{padding-inline-start:44px}
 .customer-table tr:last-child>td{border-bottom:0}
 .customer-row{background:#fff}
 .customer-row.is-expanded{background:color-mix(in srgb,var(--accent-soft) 65%,white)}

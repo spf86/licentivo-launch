@@ -545,8 +545,29 @@ func TestPurchaseSnapshotBridge(t *testing.T) {
 			t.Fatalf("older failures starved the more overdue payment: status=%s, error=%v", payment.Status, err)
 		}
 	})
+	run("an AI draft cannot close an existing offer", func(t *testing.T) {
+		// Keep this draft for the subsequent purchase, quote, renewal and
+		// refund flows. All of those must still use the original publication.
+		args := marshal(map[string]any{"id": basic.PlanID, "version": basic.Version,
+			"name": "Future version", "amount_minor": 4500, "allow_purchase": false, "allow_renewal": false})
+		before, err := service.aiBefore(ctx, admin, "save_plan", args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		change := aiChange{Arguments: args, Before: before, BeforeHash: aiHash(before)}
+		if _, err := service.aiOperation(ctx, admin, storage.AITask{Action: "save_plan", Input: marshal(change)}); err != nil {
+			t.Fatal(err)
+		}
+		var published storage.Plan
+		if err := db.First(&published, "id = ?", basic.PlanID).Error; err != nil || !published.AllowRenewal || !published.AllowPurchase || published.Name != "Basic" {
+			t.Fatalf("published settings leaked from draft: %+v %v", published, err)
+		}
+	})
 	run("purchase loses response and recovers after restart", func(t *testing.T) {
 		order := pay(basic, 3, "purchase", "")
+		if order.AmountMinor != 3000 || historicalPlanName(order.PriceSnapshot, "") != "Basic" {
+			t.Fatal("draft price or name appeared in checkout")
+		}
 		task := latest()
 		peer.loseResponse = true
 		if handled, err := service.ProcessAuthorization(ctx); err != nil || !handled {
@@ -1544,4 +1565,9 @@ func TestPurchaseSnapshotBridge(t *testing.T) {
 		})
 	}
 	testIdentityRevocationDelivery(t, db, service, config, user, admin, product.ID, peer)
+	run("commerce continues while translation is blocked", func(t *testing.T) {
+		first := newProduct("Webhook isolation")
+		second := newProduct("Reconciliation isolation")
+		testCommerceIsolation(t, db, config, customer, admin, peer, first, second)
+	})
 }

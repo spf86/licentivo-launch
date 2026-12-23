@@ -69,7 +69,7 @@ type Session struct {
 	TokenHash     []byte     `gorm:"column:token_hash;type:binary(32);not null;uniqueIndex:uq_sessions_token_hash"`
 	CSRFHash      []byte     `gorm:"type:binary(32)"`
 	Kind          string     `gorm:"column:kind;type:enum('website','desktop');not null"`
-	ExpiresAt     time.Time  `gorm:"column:expires_at;type:datetime(6);not null"`
+	ExpiresAt     time.Time  `gorm:"column:expires_at;type:datetime(6);not null;index:ix_sessions_expires"`
 	RevokedAt     *time.Time `gorm:"column:revoked_at;type:datetime(6);index:ix_sessions_user,priority:2"`
 	CreatedAt     time.Time  `gorm:"column:created_at;type:datetime(6);not null;default:CURRENT_TIMESTAMP(6)"`
 	FkSessionUser *User      `gorm:"foreignKey:UserID;references:ID;constraint:fk_session_user,OnUpdate:RESTRICT,OnDelete:RESTRICT"`
@@ -279,7 +279,7 @@ type Order struct {
 	UserID                     string          `gorm:"column:user_id;type:char(36) CHARACTER SET ascii COLLATE ascii_bin;not null;uniqueIndex:uq_order_request,priority:1;index:ix_order_user,priority:1"`
 	ProductID                  string          `gorm:"column:product_id;type:char(36) CHARACTER SET ascii COLLATE ascii_bin;not null"`
 	PlanVersionID              string          `gorm:"column:plan_version_id;type:char(36) CHARACTER SET ascii COLLATE ascii_bin;not null"`
-	Environment                string          `gorm:"column:environment;type:enum('sandbox','live');not null;uniqueIndex:uq_order_request,priority:2;uniqueIndex:uq_order_environment,priority:2"`
+	Environment                string          `gorm:"column:environment;type:enum('sandbox','live');not null;uniqueIndex:uq_order_request,priority:2;uniqueIndex:uq_order_environment,priority:2;index:ix_orders_environment,priority:1"`
 	Action                     string          `gorm:"column:action;type:enum('purchase','renew','upgrade');not null"`
 	Status                     string          `gorm:"column:status;type:enum('pending','closed','paid','refunding','refunded','reversed');not null;default:'pending'"`
 	IdempotencyKey             string          `gorm:"column:idempotency_key;type:varchar(80) CHARACTER SET ascii COLLATE ascii_bin;not null;uniqueIndex:uq_order_request,priority:3"`
@@ -292,7 +292,7 @@ type Order struct {
 	QuoteExpiresAt             *time.Time      `gorm:"column:quote_expires_at;type:datetime(6)"`
 	PaidAt                     *time.Time      `gorm:"column:paid_at;type:datetime(6)"`
 	ExpiresAt                  time.Time       `gorm:"column:expires_at;type:datetime(6);not null"`
-	CreatedAt                  time.Time       `gorm:"column:created_at;type:datetime(6);not null;default:CURRENT_TIMESTAMP(6);index:ix_order_user,priority:2"`
+	CreatedAt                  time.Time       `gorm:"column:created_at;type:datetime(6);not null;default:CURRENT_TIMESTAMP(6);index:ix_order_user,priority:2;index:ix_orders_environment,priority:2"`
 	FkOrderUser                *User           `gorm:"foreignKey:UserID;references:ID;constraint:fk_order_user,OnUpdate:RESTRICT,OnDelete:RESTRICT"`
 	FkOrderPlan                *PlanVersion    `gorm:"foreignKey:PlanVersionID,ProductID;references:ID,ProductID;constraint:fk_order_plan,OnUpdate:RESTRICT,OnDelete:RESTRICT"`
 }
@@ -304,7 +304,7 @@ type Payment struct {
 	CheckoutURL           *string         `gorm:"type:text"`
 	CheckoutRequest       json.RawMessage `gorm:"type:json"`
 	CaptureOperationID    *string         `gorm:"type:char(36) CHARACTER SET ascii COLLATE ascii_bin"`
-	NextCheckAt           *time.Time      `gorm:"type:datetime(6);index"`
+	NextCheckAt           *time.Time      `gorm:"type:datetime(6);index;index:ix_payments_check,priority:2"`
 	ID                    string          `gorm:"column:id;type:char(36) CHARACTER SET ascii COLLATE ascii_bin;primaryKey;autoIncrement:false;uniqueIndex:uq_payment_account,priority:1;check:ck_payment_amount,amount_minor >= 0"`
 	OrderID               string          `gorm:"column:order_id;type:char(36) CHARACTER SET ascii COLLATE ascii_bin;not null"`
 	AccountID             string          `gorm:"column:account_id;type:char(36) CHARACTER SET ascii COLLATE ascii_bin;not null;uniqueIndex:uq_provider_transaction,priority:1;uniqueIndex:uq_provider_checkout,priority:1;uniqueIndex:uq_payment_account,priority:2"`
@@ -312,11 +312,11 @@ type Payment struct {
 	OperationID           string          `gorm:"column:operation_id;type:char(36) CHARACTER SET ascii COLLATE ascii_bin;not null;uniqueIndex:uq_payments_operation_id"`
 	ExternalCheckoutID    *string         `gorm:"column:external_checkout_id;type:varchar(128) CHARACTER SET ascii COLLATE ascii_bin;uniqueIndex:uq_provider_checkout,priority:2"`
 	ExternalTransactionID *string         `gorm:"column:external_transaction_id;type:varchar(128) CHARACTER SET ascii COLLATE ascii_bin;uniqueIndex:uq_provider_transaction,priority:2"`
-	Status                string          `gorm:"column:status;type:enum('creating','pending','succeeded','failed','unknown');not null"`
+	Status                string          `gorm:"column:status;type:enum('creating','pending','succeeded','failed','unknown');not null;index:ix_payments_check,priority:1"`
 	Currency              string          `gorm:"column:currency;type:char(3) CHARACTER SET ascii COLLATE ascii_bin;not null;index:ix_payments_sales,priority:2;index:ix_payments_attempts,priority:2"`
 	AmountMinor           int64           `gorm:"column:amount_minor;type:bigint;not null"`
 	PaidAt                *time.Time      `gorm:"column:paid_at;type:datetime(6);index:ix_payments_sales,priority:3"`
-	CreatedAt             time.Time       `gorm:"column:created_at;type:datetime(6);not null;default:CURRENT_TIMESTAMP(6);index:ix_payments_attempts,priority:3"`
+	CreatedAt             time.Time       `gorm:"column:created_at;type:datetime(6);not null;default:CURRENT_TIMESTAMP(6);index:ix_payments_attempts,priority:3;index:ix_payments_check,priority:3"`
 	FkPaymentOrder        *Order          `gorm:"foreignKey:OrderID,Environment;references:ID,Environment;constraint:fk_payment_order,OnUpdate:RESTRICT,OnDelete:RESTRICT"`
 	FkPaymentAccount      *PaymentAccount `gorm:"foreignKey:AccountID,Environment;references:ID,Environment;constraint:fk_payment_account,OnUpdate:RESTRICT,OnDelete:RESTRICT"`
 }
@@ -330,16 +330,16 @@ type Refund struct {
 	ApprovedAt       *time.Time `gorm:"type:datetime(6)"`
 	ApprovedBy       *string    `gorm:"type:char(36) CHARACTER SET ascii COLLATE ascii_bin"`
 	CompletedAt      *time.Time `gorm:"type:datetime(6)"`
-	NextCheckAt      *time.Time `gorm:"type:datetime(6);index"`
+	NextCheckAt      *time.Time `gorm:"type:datetime(6);index;index:ix_refunds_claim,priority:3"`
 	Attempts         uint64     `gorm:"type:int unsigned;not null;default:0"`
-	ReviewRequired   bool       `gorm:"type:boolean;not null;default:false"`
+	ReviewRequired   bool       `gorm:"type:boolean;not null;default:false;index:ix_refunds_claim,priority:2"`
 	ID               string     `gorm:"column:id;type:char(36) CHARACTER SET ascii COLLATE ascii_bin;primaryKey;autoIncrement:false;check:ck_refund_amount,amount_minor > 0"`
 	PaymentID        string     `gorm:"column:payment_id;type:char(36) CHARACTER SET ascii COLLATE ascii_bin;not null;uniqueIndex:uq_full_refund_payment"`
 	AccountID        string     `gorm:"column:account_id;type:char(36) CHARACTER SET ascii COLLATE ascii_bin;not null;uniqueIndex:uq_provider_refund,priority:1"`
 	OperationID      string     `gorm:"column:operation_id;type:char(36) CHARACTER SET ascii COLLATE ascii_bin;not null;uniqueIndex:uq_refunds_operation_id"`
 	ExternalRefundID *string    `gorm:"column:external_refund_id;type:varchar(128) CHARACTER SET ascii COLLATE ascii_bin;uniqueIndex:uq_provider_refund,priority:2"`
 	AmountMinor      int64      `gorm:"column:amount_minor;type:bigint;not null"`
-	Status           string     `gorm:"column:status;type:enum('requested','pending','succeeded','failed','unknown');not null"`
+	Status           string     `gorm:"column:status;type:enum('requested','pending','succeeded','failed','unknown');not null;index:ix_refunds_claim,priority:1"`
 	Reason           string     `gorm:"column:reason;type:varchar(512);not null"`
 	CreatedAt        time.Time  `gorm:"column:created_at;type:datetime(6);not null;default:CURRENT_TIMESTAMP(6)"`
 	FkRefundPayment  *Payment   `gorm:"foreignKey:PaymentID,AccountID;references:ID,AccountID;constraint:fk_refund_payment,OnUpdate:RESTRICT,OnDelete:RESTRICT"`
@@ -348,10 +348,10 @@ type Refund struct {
 func (Refund) TableName() string { return "refunds" }
 
 type PaymentEvent struct {
-	AvailableAt     time.Time       `gorm:"type:datetime(6);not null;default:CURRENT_TIMESTAMP(6);index"`
+	AvailableAt     time.Time       `gorm:"type:datetime(6);not null;default:CURRENT_TIMESTAMP(6);index;index:ix_payment_events_claim,priority:2"`
 	Attempts        uint64          `gorm:"type:int unsigned;not null;default:0"`
 	LeaseToken      *string         `gorm:"type:char(36) CHARACTER SET ascii COLLATE ascii_bin"`
-	LeaseUntil      *time.Time      `gorm:"type:datetime(6)"`
+	LeaseUntil      *time.Time      `gorm:"type:datetime(6);index:ix_payment_events_lease,priority:2"`
 	VerifiedPayload json.RawMessage `gorm:"type:json"`
 	ID              string          `gorm:"column:id;type:char(36) CHARACTER SET ascii COLLATE ascii_bin;primaryKey;autoIncrement:false"`
 	AccountID       string          `gorm:"column:account_id;type:char(36) CHARACTER SET ascii COLLATE ascii_bin;not null;uniqueIndex:uq_payment_event,priority:1"`
@@ -359,8 +359,8 @@ type PaymentEvent struct {
 	Kind            string          `gorm:"column:kind;type:varchar(96) CHARACTER SET ascii COLLATE ascii_bin;not null"`
 	BodyHash        []byte          `gorm:"column:body_hash;type:binary(32);not null"`
 	BodyCiphertext  []byte          `gorm:"column:body_ciphertext;type:mediumblob"`
-	Status          string          `gorm:"column:status;type:enum('pending','running','processed','review');not null;default:'pending'"`
-	ReceivedAt      time.Time       `gorm:"column:received_at;type:datetime(6);not null;default:CURRENT_TIMESTAMP(6)"`
+	Status          string          `gorm:"column:status;type:enum('pending','running','processed','review');not null;default:'pending';index:ix_payment_events_claim,priority:1;index:ix_payment_events_lease,priority:1;index:ix_payment_events_retention,priority:1"`
+	ReceivedAt      time.Time       `gorm:"column:received_at;type:datetime(6);not null;default:CURRENT_TIMESTAMP(6);index:ix_payment_events_claim,priority:3;index:ix_payment_events_retention,priority:2"`
 	VerifiedAt      time.Time       `gorm:"column:verified_at;type:datetime(6);not null"`
 	FkEventAccount  *PaymentAccount `gorm:"foreignKey:AccountID;references:ID;constraint:fk_event_account,OnUpdate:RESTRICT,OnDelete:RESTRICT"`
 }
@@ -370,7 +370,7 @@ func (PaymentEvent) TableName() string { return "payment_events" }
 type Entitlement struct {
 	// The remote purchase reference is rotated after a fully refunded purchase.
 	// An old, revoked Licentivo purchase is never revived by a later payment.
-	LaunchPurchaseRef     *string         `gorm:"type:varchar(128) CHARACTER SET ascii COLLATE ascii_bin"`
+	LaunchPurchaseRef     *string         `gorm:"type:varchar(128) CHARACTER SET ascii COLLATE ascii_bin;index:ix_entitlements_migration,priority:1"`
 	LastReconciledAt      *time.Time      `gorm:"type:datetime(6);index"`
 	RemoteObservedVersion uint64          `gorm:"type:bigint unsigned;not null;default:0"`
 	CurrentCoverageID     *string         `gorm:"type:char(36) CHARACTER SET ascii COLLATE ascii_bin"`
@@ -379,17 +379,17 @@ type Entitlement struct {
 	ID                    string          `gorm:"column:id;type:char(36) CHARACTER SET ascii COLLATE ascii_bin;primaryKey;autoIncrement:false;uniqueIndex:uq_entitlement_environment,priority:1;check:ck_entitlement_versions,applied_version <= desired_version"`
 	UserID                string          `gorm:"column:user_id;type:char(36) CHARACTER SET ascii COLLATE ascii_bin;not null;uniqueIndex:uq_entitlement_owner,priority:1;check:ck_entitlement_validity,valid_until IS NULL OR (valid_from IS NOT NULL AND valid_until > valid_from)"`
 	ProductID             string          `gorm:"column:product_id;type:char(36) CHARACTER SET ascii COLLATE ascii_bin;not null;uniqueIndex:uq_entitlement_owner,priority:2"`
-	Environment           string          `gorm:"column:environment;type:enum('sandbox','live');not null;uniqueIndex:uq_entitlement_owner,priority:3;uniqueIndex:uq_entitlement_environment,priority:2"`
+	Environment           string          `gorm:"column:environment;type:enum('sandbox','live');not null;uniqueIndex:uq_entitlement_owner,priority:3;uniqueIndex:uq_entitlement_environment,priority:2;index:ix_entitlements_expiry,priority:1"`
 	DesiredVersion        uint64          `gorm:"column:desired_version;type:bigint unsigned;not null;default:0"`
 	AppliedVersion        uint64          `gorm:"column:applied_version;type:bigint unsigned;not null;default:0"`
-	Status                string          `gorm:"column:status;type:enum('pending','active','expired','suspended','revoked');not null;default:'pending'"`
-	ManualHold            bool            `gorm:"column:manual_hold;type:boolean;not null;default:FALSE"`
+	Status                string          `gorm:"column:status;type:enum('pending','active','expired','suspended','revoked');not null;default:'pending';index:ix_entitlements_expiry,priority:2"`
+	ManualHold            bool            `gorm:"column:manual_hold;type:boolean;not null;default:FALSE;index:ix_entitlements_expiry,priority:3"`
 	HoldReason            *string         `gorm:"column:hold_reason;type:varchar(512)"`
 	ValidFrom             *time.Time      `gorm:"column:valid_from;type:datetime(6)"`
-	ValidUntil            *time.Time      `gorm:"column:valid_until;type:datetime(6)"`
+	ValidUntil            *time.Time      `gorm:"column:valid_until;type:datetime(6);index:ix_entitlements_expiry,priority:4"`
 	Snapshot              json.RawMessage `gorm:"column:snapshot;type:json;not null"`
 	CreatedAt             time.Time       `gorm:"column:created_at;type:datetime(6);not null;default:CURRENT_TIMESTAMP(6)"`
-	UpdatedAt             time.Time       `gorm:"column:updated_at;type:datetime(6);not null;default:CURRENT_TIMESTAMP(6)"`
+	UpdatedAt             time.Time       `gorm:"column:updated_at;type:datetime(6);not null;default:CURRENT_TIMESTAMP(6);index:ix_entitlements_migration,priority:2"`
 	FkEntitlementUser     *User           `gorm:"foreignKey:UserID;references:ID;constraint:fk_entitlement_user,OnUpdate:RESTRICT,OnDelete:RESTRICT"`
 	FkEntitlementProduct  *Product        `gorm:"foreignKey:ProductID;references:ID;constraint:fk_entitlement_product,OnUpdate:RESTRICT,OnDelete:RESTRICT"`
 }

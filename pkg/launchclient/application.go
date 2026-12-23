@@ -50,9 +50,10 @@ type Config struct {
 	Environment    string
 	AllowLocalHTTP bool
 	AllowHTTP      bool
-	Store          SessionStore
-	CacheDir       string
-	Product        ProductConfig
+	Store           SessionStore
+	CacheDir        string
+	AccountStateDir string
+	Product         ProductConfig
 	RuntimeFactory func(RuntimeConfig) (Runtime, error)
 	RetryPolicy    RetryPolicy
 	OnRuntimeError func(error)
@@ -112,6 +113,18 @@ func NewApplication(config Config) (*Application, error) {
 		return nil, e
 	}
 	config.CacheDir = root
+	if config.AccountStateDir == "" {
+		stateRoot, e := os.UserCacheDir()
+		if e != nil {
+			return nil, e
+		}
+		config.AccountStateDir = filepath.Join(stateRoot, "LicentivoLaunch")
+	}
+	stateRoot, e := filepath.Abs(config.AccountStateDir)
+	if e != nil {
+		return nil, e
+	}
+	config.AccountStateDir = stateRoot
 	if config.Store == nil {
 		config.Store = &MemoryStore{}
 	}

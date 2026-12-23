@@ -15,7 +15,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $taskRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$taskOutput = if ($Output) { [IO.Path]::GetFullPath($Output) } else { Join-Path $taskRoot ('artifacts/integration-checks/' + [guid]::NewGuid().ToString('N')) }
+$taskArtifactsRoot = if ($env:LAUNCH_ARTIFACTS_DIR) { [IO.Path]::GetFullPath($env:LAUNCH_ARTIFACTS_DIR) } else { Join-Path $taskRoot '.artifacts' }
+$taskOutput = if ($Output) { [IO.Path]::GetFullPath($Output) } else { Join-Path $taskArtifactsRoot ('integration-checks/' + [guid]::NewGuid().ToString('N')) }
 if (-not $taskOutput.StartsWith($taskRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Evidence output must be inside this workspace.' }
 $taskAncestor = $taskOutput
 while ($taskAncestor -and $taskAncestor -ne $taskRoot) {

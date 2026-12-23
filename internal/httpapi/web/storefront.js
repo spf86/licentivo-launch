@@ -527,6 +527,7 @@ export function renderCheckoutPage(context, helpers) {
               ${providers.map(p => `<option value="${esc(p)}">${esc(paymentNames[p] || p)}</option>`).join("")}
             </select>
           </label>
+          ${providers.length > 0 ? `<div class="checkout-provider-badges" aria-hidden="true">${providers.map(p => `<span class="checkout-provider-chip"><img src="/assets/brands/${esc(p)}.png" width="22" height="22" alt="">${esc(paymentNames[p] || p)}</span>`).join("")}</div>` : ""}
           ${policyNotice(site, product, t("checkout.policy_note", "继续支付即表示你已阅读"))}
           <p class="form-error" role="alert" tabindex="-1"></p>
           <button type="submit" class="checkout-submit-button" ${providers.length ? "" : "disabled"}>${esc(submitLabel)}</button>

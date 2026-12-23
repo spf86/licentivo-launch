@@ -1,4 +1,7 @@
 "use strict";
+const savedMode=(()=>{try{return localStorage.getItem("launch_color_mode")||localStorage.getItem("licentivo_theme_v2")||"system"}catch{return "system"}})();
+const activeColorMode=["light","dark","gray-blue"].includes(savedMode)?savedMode:(window.matchMedia?.("(prefers-color-scheme: dark)").matches?"dark":"light");
+document.documentElement.dataset.colorMode=activeColorMode;
 const paymentStatus=document.getElementById("payment-status");
 const config=document.body.dataset;
 function openPayment(){
@@ -9,7 +12,7 @@ document.getElementById("open-checkout").addEventListener("click",openPayment);
 if(window.Paddle){
  try{
   if(config.environment==="sandbox")window.Paddle.Environment.set("sandbox");
-  window.Paddle.Initialize({token:config.token,checkout:{settings:{displayMode:"overlay",theme:"light",successUrl:config.return,showAddDiscounts:false}},eventCallback:event=>{
+  window.Paddle.Initialize({token:config.token,checkout:{settings:{displayMode:"overlay",theme:activeColorMode==="light"?"light":"dark",successUrl:config.return,showAddDiscounts:false}},eventCallback:event=>{
    if(event.name==="checkout.completed")location.assign(config.return);
    if(event.name==="checkout.closed")paymentStatus.textContent="The payment form is closed. You can reopen it or return to your order.";
    if(event.name==="checkout.error")paymentStatus.textContent="Paddle could not complete the payment. Please check the payment form or try another method.";
